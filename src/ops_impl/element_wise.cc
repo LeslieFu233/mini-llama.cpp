@@ -1,0 +1,23 @@
+#include <stdexcept>
+
+#include "mllama/ops.h"
+
+namespace mllama {
+namespace detail {
+Tensor swiGlu(const Tensor& gate, const Tensor& up) {
+    Tensor swi_glu(gate.shape, 0.0f);
+    for (size_t i = 0; i < gate.data.size(); i++) {
+        float sigmoid = 1.0f / (1.0f + std::exp(-gate.data[i]));
+        swi_glu.data[i] = sigmoid * gate.data[i] * up.data[i];
+    }
+    return swi_glu;
+}
+}  // namespace detail
+Tensor swiGluDispatch(const Tensor& gate, const Tensor& up, OpsMode mode) {
+    if (gate.shape != up.shape) {
+        throw std::runtime_error("gate and up mat must be the same size.");
+    }
+    // TODO: 这里先实现naive版本的
+    return detail::swiGlu(gate, up);
+}
+}  // namespace mllama
