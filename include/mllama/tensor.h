@@ -9,6 +9,8 @@ struct Tensor {
     std::vector<int> shape;
     Tensor() = default;
     explicit Tensor(const std::vector<int>& input_shape, float fill = 0.0f);
+    Tensor(const Tensor&) = default;               // 默认拷贝构造
+    Tensor& operator=(const Tensor&) = default;    // 默认拷贝赋值
     size_t totalShapeNum() const { return data.size(); };
     size_t dimsNum() const { return shape.size(); }
     // 计算展开结果

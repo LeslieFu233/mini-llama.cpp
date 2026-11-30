@@ -9,7 +9,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # 自动收集源码
-file(GLOB ML_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc)
+file(
+    GLOB ML_SOURCES CONFIGURE_DEPENDS 
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ops_impl/*.cc
+)
 
 add_library(mllama_core OBJECT ${ML_SOURCES})
 target_include_directories(mllama_core PUBLIC
@@ -38,3 +42,28 @@ target_link_libraries(tensor_test PRIVATE mllama_core GTest::gtest GTest::gtest_
 target_compile_options(tensor_test PRIVATE -Wall -Wextra)
 include(GoogleTest)
 gtest_discover_tests(tensor_test)
+
+# 矩阵乘法测试：tests/matmul_test.cc
+# （注意：src/ops_impl/matmul_impl.cc 需要先被收集进库，否则链接失败——见 glob）
+add_executable(matmul_test tests/matmul_test.cc)
+target_link_libraries(matmul_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(matmul_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(matmul_test)
+
+# 线性层测试：tests/linear_test.cc
+add_executable(linear_test tests/linear_test.cc)
+target_link_libraries(linear_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(linear_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(linear_test)
+
+# 归一化算子测试：tests/normalize_test.cc（rmsNorm / softmax）
+add_executable(normalize_test tests/normalize_test.cc)
+target_link_libraries(normalize_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(normalize_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(normalize_test)
+
+# 逐元素算子测试：tests/element_wise_test.cc（swiGlu）
+add_executable(element_wise_test tests/element_wise_test.cc)
+target_link_libraries(element_wise_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(element_wise_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(element_wise_test)
