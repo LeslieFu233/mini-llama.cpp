@@ -13,6 +13,7 @@ file(
     GLOB ML_SOURCES CONFIGURE_DEPENDS 
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ops_impl/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizers_impl/*.cc
 )
 
 add_library(mllama_core OBJECT ${ML_SOURCES})
