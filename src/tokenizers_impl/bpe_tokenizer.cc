@@ -1,193 +1,86 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <regex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "mllama/tokenizer.h"
 
 namespace mllama {
+
 namespace {
 
-// GPT-2 的预分词正则：
-//   's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
-// std::regex 不支持 \p{L}/\p{N}，这里把每个分支手写成判断，按从前往后的顺序尝试。
-
-// 把 UTF-8 文本解码成码点序列，同时记录每个码点的字节起始偏移（末尾补 text.size()）。
-// 之后用码点做分类/切分，再用偏移把切片还原成原始 UTF-8 子串。
-std::vector<char32_t> decodeUtf8(const std::string& text, std::vector<std::size_t>& byte_offset) {
-    std::vector<char32_t> codepoints;
-    byte_offset.clear();
-    std::size_t i = 0;
-    const std::size_t n = text.size();
-    while (i < n) {
-        const unsigned char b = static_cast<unsigned char>(text[i]);
-        std::size_t len = 0;
-        char32_t cp = 0;
-        if (b < 0x80) {
-            len = 1;
-            cp = b;
-        } else if ((b & 0xE0) == 0xC0) {
-            len = 2;
-            cp = b & 0x1F;
-        } else if ((b & 0xF0) == 0xE0) {
-            len = 3;
-            cp = b & 0x0F;
-        } else if ((b & 0xF8) == 0xF0) {
+// 把 byte-level 映射串还原成原始 UTF-8 字节：即 bm::makeByte2Unicode 的逆。
+// 映射字符 = 1~2 字节 UTF-8 码点；可打印字节映射到自身，缺口字节映射到 U+0100 起。
+std::string mappedToBytes(const std::string& mapped) {
+    std::string out;
+    out.reserve(mapped.size());
+    for (std::size_t i = 0; i < mapped.size();) {
+        const unsigned char lead = static_cast<unsigned char>(mapped[i]);
+        std::size_t len = 1;
+        if (lead >= 0xF0) {
             len = 4;
-            cp = b & 0x07;
-        } else {  // 非法起始字节，用替换字符占位
-            byte_offset.push_back(i);
-            codepoints.push_back(0xFFFD);
-            ++i;
+        } else if (lead >= 0xE0) {
+            len = 3;
+        } else if (lead >= 0xC0) {
+            len = 2;
+        }
+        if (i + len > mapped.size()) {
+            len = mapped.size() - i;
+        }
+
+        uint32_t cp = 0;
+        if (len == 1) {
+            cp = lead;
+        } else if (len == 2) {
+            cp = ((lead & 0x1Fu) << 6) | (static_cast<unsigned char>(mapped[i + 1]) & 0x3Fu);
+        } else {
+            out.append(mapped, i, len);  // 映射字符只可能是 1~2 字节，其它原样保留
+            i += len;
             continue;
         }
-        bool ok = (i + len <= n);
-        for (std::size_t k = 1; ok && k < len; ++k) {
-            const unsigned char cb = static_cast<unsigned char>(text[i + k]);
-            if ((cb & 0xC0) != 0x80) {
-                ok = false;
-                break;
+
+        if (bm::isPrintableByte(cp)) {            // 可打印字节：映射到自身
+            out.push_back(static_cast<char>(cp));
+        } else if (cp >= 0x100 && cp <= 0x143) {  // 缺口字节：从 U+0100 起按顺序还原
+            const uint32_t n = cp - 0x100;        // 0..67
+            if (n < 0x21) {                       // 0x00..0x20
+                out.push_back(static_cast<char>(n));
+            } else if (n < 0x21 + 0x22) {         // 0x7F..0xA0
+                out.push_back(static_cast<char>(0x7F + (n - 0x21)));
+            } else {                              // 0xAD
+                out.push_back(static_cast<char>(0xAD));
             }
-            cp = (cp << 6) | (cb & 0x3F);
-        }
-        byte_offset.push_back(i);
-        codepoints.push_back(ok ? cp : 0xFFFD);
-        i += ok ? len : 1;
-    }
-    byte_offset.push_back(n);
-    return codepoints;
-}
-
-// 近似 Unicode 的字符分类（ASCII 精确，其它文字按常见区间近似 \p{L}/\p{N}/\s）。
-bool isUnicodeSpace(char32_t c) {
-    if (c == U' ' || (c >= U'\t' && c <= U'\r')) {
-        return true;
-    }
-    switch (c) {
-        case 0x00A0:
-        case 0x1680:
-        case 0x2028:
-        case 0x2029:
-        case 0x202F:
-        case 0x205F:
-        case 0x3000:
-            return true;
-        default:
-            return c >= 0x2000 && c <= 0x200A;
-    }
-}
-
-bool isUnicodeLetter(char32_t c) {
-    if ((c >= U'A' && c <= U'Z') || (c >= U'a' && c <= U'z')) {
-        return true;
-    }
-    if (c < 0x80) {
-        return false;
-    }
-    return (c >= 0x00C0 && c <= 0x024F) || (c >= 0x0370 && c <= 0x03FF) || (c >= 0x0400 && c <= 0x04FF) ||
-           (c >= 0x0590 && c <= 0x05FF) || (c >= 0x0600 && c <= 0x06FF) || (c >= 0x0900 && c <= 0x097F) ||
-           (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) ||
-           (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF);
-}
-
-bool isUnicodeNumber(char32_t c) {
-    if (c >= U'0' && c <= U'9') {
-        return true;
-    }
-    return (c >= 0x0660 && c <= 0x0669) || (c >= 0x06F0 && c <= 0x06F9) || (c >= 0x0966 && c <= 0x096F) ||
-           (c >= 0xFF10 && c <= 0xFF19);
-}
-
-// 既不是空白也不是字母/数字 → 对应 [^\s\p{L}\p{N}]
-bool isOther(char32_t c) { return !isUnicodeSpace(c) && !isUnicodeLetter(c) && !isUnicodeNumber(c); }
-
-// 英语缩写 's|'t|'re|'ve|'m|'ll|'d，返回占用的码点数，0 表示不是缩写。
-std::size_t matchContraction(const std::vector<char32_t>& c, std::size_t i) {
-    if (c[i] != U'\'') {
-        return 0;
-    }
-    auto at = [&](std::size_t k) -> char32_t { return k < c.size() ? c[k] : 0; };
-    if (at(i + 1) == U's') {
-        return 2;
-    }
-    if (at(i + 1) == U't') {
-        return 2;
-    }
-    if (at(i + 1) == U'r' && at(i + 2) == U'e') {
-        return 3;
-    }
-    if (at(i + 1) == U'v' && at(i + 2) == U'e') {
-        return 3;
-    }
-    if (at(i + 1) == U'm') {
-        return 2;
-    }
-    if (at(i + 1) == U'l' && at(i + 2) == U'l') {
-        return 3;
-    }
-    if (at(i + 1) == U'd') {
-        return 2;
-    }
-    return 0;
-}
-
-// 匹配 " ?<pred>+"（可选一个 ASCII 空格 + 连续命中 pred 至少一次）。
-// 成功返回结束码点下标（左闭右开），失败返回 0。空格后不接 pred 时整体失败，空格不消耗。
-template <typename Pred>
-std::size_t matchOptionalSpaceRun(const std::vector<char32_t>& c, std::size_t i, Pred pred) {
-    std::size_t p = i;
-    if (p < c.size() && c[p] == U' ') {
-        if (p + 1 < c.size() && pred(c[p + 1])) {
-            ++p;  // 吃掉这个空格，让它粘到后面的词
         } else {
-            return 0;
+            out.append(mapped, i, len);  // 非法码点：原样保留
         }
+        i += len;
     }
-    if (p >= c.size() || !pred(c[p])) {
-        return 0;
-    }
-    while (p < c.size() && pred(c[p])) {
-        ++p;
-    }
-    return p;
+    return out;
 }
 
 }  // namespace
 
-std::vector<std::string> BpeTokenizer::preTokenize(const std::string& text) const {
-    std::vector<std::size_t> byte_offset;
-    const std::vector<char32_t> codepoints = decodeUtf8(text, byte_offset);
-    std::vector<std::string> pieces;
-    const std::size_t n = codepoints.size();
 
-    std::size_t i = 0;
-    while (i < n) {
-        std::size_t end = 0;
-        if (std::size_t contraction = matchContraction(codepoints, i)) {
-            end = i + contraction;  // 's|'t|'re|'ve|'m|'ll|'d
-        } else if ((end = matchOptionalSpaceRun(codepoints, i, isUnicodeLetter)) != 0 ||
-                   (end = matchOptionalSpaceRun(codepoints, i, isUnicodeNumber)) != 0 ||
-                   (end = matchOptionalSpaceRun(codepoints, i, isOther)) != 0) {
-            // 命中  ?\p{L}+ / ?\p{N}+ / ?[^\s\p{L}\p{N}]+ 之一
-        } else {
-            // \s+(?!\S) | \s+：空白串要么吃到结尾，要么回退一格把最后一个空格留给后面的词
-            std::size_t k = i;
-            while (k < n && isUnicodeSpace(codepoints[k])) {
-                ++k;
-            }
-            std::size_t len = 0;
-            if (k == n) {
-                len = k - i;
-            } else {
-                len = (k - i) > 1 ? (k - i - 1) : 1;
-            }
-            end = (k > i) ? i + len : i + 1;  // 理论上不会走到 i+1，兜底防死循环
-        }
-        pieces.push_back(text.substr(byte_offset[i], byte_offset[end] - byte_offset[i]));
-        i = end;
+std::vector<std::string> BpeTokenizer::preTokenize(const std::string& text) const {
+    // GPT-2 官方分支的纯 ASCII 版本
+    // 用自定义分隔符 re，避免内容结尾的 ')' 和默认结束符 ')"' 冲突而被吃掉。
+    static const std::regex pat(
+        R"re('(?:[sS]|[tT]|[rR][eE]|[vV][eE]|[mM]|[lL][lL]|[dD])| ?[a-zA-Z]+| ?[0-9]+| ?[^\s a-zA-Z0-9]+|\s+(?!\S)|\s+)re");
+
+    std::vector<std::string> result;
+    result.reserve(text.size() / 4 + 1);
+
+    auto begin = std::sregex_iterator(text.begin(), text.end(), pat);
+    auto end = std::sregex_iterator();
+    for (auto it = begin; it != end; ++it) {
+        result.push_back(it->str());
     }
-    return pieces;
+
+    return result;
 }
 
 void BpeTokenizer::load(const std::string& tokenizer_path) {
@@ -232,10 +125,96 @@ void BpeTokenizer::load(const std::string& tokenizer_path) {
         std::string content = t["content"].asString();
         int id = static_cast<int>(t["id"].asInt());
         bool special = t["special"].asBool();
-        if(special)
-        {
-          special_tokens_.emplace_back(content, id);
+        if (special) {
+            special_tokens_.emplace_back(content, id);
         }
     }
+}
+
+std::vector<int> BpeTokenizer::encode(const std::string& text) const {
+    std::vector<int> ids;
+
+    // 普通片段：预分词 → 字节映射 → BPE 合并 → 查 id
+    auto append_plain = [&](const std::string& plain) {
+        for (const std::string& piece : preTokenize(plain)) {
+            // 1) 字节级映射：UTF-8 每个字节 → 一个可打印字符，作为 BPE 初始符号。
+            //    例如空格(0x20) → "Ġ"，'h' → "h"，和词表里的 key 保持一致。
+            std::vector<std::string> symbols;
+            symbols.reserve(piece.size());
+            for (unsigned char b : piece) {
+                symbols.emplace_back(bm::kB2U[b].view());
+            }
+
+            // 2) BPE 合并：每轮取 rank 最小（优先级最高）的相邻对；并列取最左。
+            while (symbols.size() > 1) {
+                int best_rank = std::numeric_limits<int>::max();
+                std::size_t best_pos = std::string::npos;
+                for (std::size_t i = 0; i + 1 < symbols.size(); ++i) {
+                    auto it = merge_ranks_.find({symbols[i], symbols[i + 1]});
+                    if (it != merge_ranks_.end() && it->second < best_rank) {
+                        best_rank = it->second;
+                        best_pos = i;
+                    }
+                }
+                if (best_pos == std::string::npos) {
+                    break;  // 没有可合并的相邻对了
+                }
+                symbols[best_pos] += symbols[best_pos + 1];
+                symbols.erase(symbols.begin() + static_cast<std::ptrdiff_t>(best_pos) + 1);
+            }
+
+            // 3) 查表转 id。单字节和每次 merge 的结果都在 vocab_ 里，正常一定能查到。
+            for (const std::string& symbol : symbols) {
+                auto it = vocab_.find(symbol);
+                if (it != vocab_.end()) {
+                    ids.push_back(it->second);
+                }
+            }
+        }
+    };
+
+    // 特殊 token（如 <|endoftext|>）不参与 BPE：先切出来直接给 id，其余普通片段再走 BPE。
+    std::size_t pos = 0;
+    std::size_t plain_begin = 0;
+    while (pos < text.size()) {
+        const std::pair<std::string, int>* hit = nullptr;
+        for (const auto& special : special_tokens_) {
+            if (special.first.empty()) {
+                continue;
+            }
+            if (text.compare(pos, special.first.size(), special.first) == 0 &&
+                (hit == nullptr || special.first.size() > hit->first.size())) {
+                hit = &special;  // 同一位置优先匹配最长的特殊 token
+            }
+        }
+        if (hit == nullptr) {
+            ++pos;
+            continue;
+        }
+        append_plain(text.substr(plain_begin, pos - plain_begin));
+        ids.push_back(hit->second);
+        pos += hit->first.size();
+        plain_begin = pos;
+    }
+    append_plain(text.substr(plain_begin));
+
+    return ids;
+}
+
+std::string BpeTokenizer::decodeToken(int token) const {
+    if (token >= 0 && token < static_cast<int>(id_to_token_.size())) {
+        return mappedToBytes(id_to_token_[token]);
+    }
+    return "";
+}
+
+std::string BpeTokenizer::decode(const std::vector<int>& tokens) const {
+    std::string mapped;
+    for (int token : tokens) {
+        if (token >= 0 && token < static_cast<int>(id_to_token_.size())) {
+            mapped += id_to_token_[token];
+        }
+    }
+    return mappedToBytes(mapped);
 }
 }  // namespace mllama
