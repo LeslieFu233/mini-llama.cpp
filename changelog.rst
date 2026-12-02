@@ -3,7 +3,7 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
-2026-11-30
+2026-12-01
 ----------
 **Done**
 - 学习分词器的作用（文本->token id序列），学习并实现AsciiTokenizer, JsonVocabTokenizer, BpeTokenizer
