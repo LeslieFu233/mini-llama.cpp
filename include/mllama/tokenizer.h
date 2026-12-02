@@ -129,6 +129,12 @@ std::unique_ptr<ITokenizer> createTokenizer(const std::string& vocab_path);
 // 因此此处做了一个优化，将 0x00-0xFF 中的不可打印字符映射到 0x0100-0x0143 上（即覆盖范围为U+0080 ~
 // U+07FF的），这也揭示了为什么要取低6位，因为要拼成可打印unicode，见 110xxxxx 10xxxxxx
 namespace bm {
+// 可打印字节：0x21~0x7E、0xA1~0xAC、0xAE~0xFF（GPT-2 bytes_to_unicode 的规则）。
+// 正/反向映射共用这一份判断，避免两边各写一遍区间。
+constexpr bool isPrintableByte(uint32_t b) {
+    return (b >= 0x21 && b <= 0x7E) || (b >= 0xA1 && b <= 0xAC) || (b >= 0xAE && b <= 0xFF);
+}
+
 struct ByteMap {
     std::array<char, 2> bytes;
     uint8_t len;
@@ -139,8 +145,8 @@ inline constexpr std::array<ByteMap, 256> makeByte2Unicode() {
     std::array<ByteMap, 256> t{};
     int n = 0;
     for (int b = 0; b < 256; ++b) {
-        const bool printable = (b >= 0x21 && b <= 0x7E) || (b >= 0xA1 && b <= 0xAC) || (b >= 0xAE && b <= 0xFF);
-        const uint32_t cp = printable ? static_cast<uint32_t>(b) : static_cast<uint32_t>(256 + n++);
+        const uint32_t cp = isPrintableByte(static_cast<uint32_t>(b)) ? static_cast<uint32_t>(b)
+                                                                      : static_cast<uint32_t>(256 + n++);
         if (cp < 0x80) {
             t[b] = {{static_cast<char>(cp), 0}, 1};
         } else {  // cp 范围 0~0x143，只可能走 2 字节分支
@@ -149,19 +155,6 @@ inline constexpr std::array<ByteMap, 256> makeByte2Unicode() {
     }
     return t;
 }
-inline constexpr auto kB2U = makeByte2Unicode();
-
-struct ReverseEntry {
-    std::array<char, 2> bytes;
-    uint8_t len;
-    uint8_t origin;
-};
-inline constexpr std::array<ReverseEntry, 256> makeUnicode2Byte() {
-    std::array<ReverseEntry, 256> r{};
-    for (int b = 0; b < 256; ++b) {
-        r[b] = {kB2U[b].bytes, kB2U[b].len, static_cast<uint8_t>(b)};
-    }
-    return r;
-}
+inline constexpr std::array<ByteMap, 256> kB2U = makeByte2Unicode();
 }  // namespace bm
 }  // namespace mllama
