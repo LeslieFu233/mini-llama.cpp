@@ -40,4 +40,36 @@ void applyRopeNeoXToHeadsNaive(Tensor& x, int pos, float base) {
     }
 }
 }  // namespace detail
+
+void ropeDispatch(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type, OpsMode mode) {
+    (void)mode;
+    if (q.dimsNum() != 2 || k.dimsNum() != 2) {
+        throw std::runtime_error("Rope: expected 2D tensors");
+    }
+    if (pos < 0) {
+        throw std::out_of_range("Rope: position must be non-negative");
+    }
+    if (!std::isfinite(theta) || theta <= 0.0f) {
+        throw std::runtime_error("Rope: theta must be finite and positive");
+    }
+
+    int n_heads = q.shape[0];
+    int head_dim = q.shape[1];
+    int n_kv_heads = k.shape[0];
+    int k_head_dim = k.shape[1];
+    if (head_dim != k_head_dim) {
+        throw std::runtime_error("Rope: q and k head_dim mismatch");
+    }
+    if (head_dim <= 0 || head_dim % 2 != 0) {
+        throw std::runtime_error("Rope: head_dim must be positive and even, got " + std::to_string(head_dim));
+    }
+
+    if (rope_type == RopeType::kNeoX) {
+        detail::applyRopeNeoXToHeadsNaive(q, pos, theta);
+        detail::applyRopeNeoXToHeadsNaive(k, pos, theta);
+    } else {
+        detail::applyRopeNormalToHeadsNaive(q, pos, theta);
+        detail::applyRopeNormalToHeadsNaive(k, pos, theta);
+    }
+}
 }  // namespace mllama

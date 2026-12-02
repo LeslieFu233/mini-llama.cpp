@@ -23,6 +23,9 @@ Tensor matmulDispatch(const Tensor& a, const Tensor& b, OpsMode mode);
 Tensor linear(const Tensor& x, const Tensor& w);
 Tensor linearDispatch(const Tensor& x, const Tensor& w, OpsMode mode);
 
+/**
+ * rms_norm = x ⊙ w / sqrt(mean(x^2)+eps)
+ */
 Tensor rmsNorm(const Tensor& x, const Tensor& w, float eps);
 Tensor rmsNormDispatch(const Tensor& x, const Tensor& w, float eps, OpsMode mode);
 
@@ -35,8 +38,8 @@ Tensor swiGluDispatch(const Tensor& gate, const Tensor& up, OpsMode mode);
 
 enum class RopeType {
     kNormal,
-    kNoeX,
+    kNeoX,
 };
-
-
+void rope(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type = RopeType::kNormal);
+void ropeDispatch(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type, OpsMode mode);
 }  // namespace mllama

@@ -24,20 +24,20 @@ std::string shapeToString(const std::vector<int>& shape) {
 }
 
 // 需要保证shape均通过此校验
-size_t checkedNumel(const Tensor& t, const char* caller) {
+size_t checkedNumel(const std::vector<int>& shape, const char* caller) {
     size_t total = 1;
-    for (size_t axis = 0; axis < t.shape.size(); ++axis) {
-        const int dim = t.shape[axis];
+    for (size_t axis = 0; axis < shape.size(); ++axis) {
+        const int dim = shape[axis];
         if (dim < 1) {
             throw std::runtime_error(std::string(callerName(caller)) + ": dimension at axis " + std::to_string(axis) +
                                      " must be great, got " + std::to_string(dim) + " in shape " +
-                                     shapeToString(t.shape));
+                                     shapeToString(shape));
         }
         // 预测 total * kDimSize 会不会溢出
         const size_t kDimSize = static_cast<size_t>(dim);
         if (total > std::numeric_limits<size_t>::max() / kDimSize) {
             throw std::runtime_error(std::string(callerName(caller)) + ": shape element count overflow for " +
-                                     shapeToString(t.shape));
+                                     shapeToString(shape));
         }
         total *= kDimSize;
     }
@@ -64,7 +64,7 @@ void checkRank(const Tensor& t, int expected, const char* caller) {
 
 // 构造时抛出异常，只要保证构造函数不做malloc等裸资源操作，都能自动回滚
 Tensor::Tensor(const std::vector<int>& input_shape, float fill) : shape(input_shape) {
-    const size_t kTotal = detail::checkedNumel(*this, "Tensor constructor");
+    const size_t kTotal = detail::checkedNumel(this->shape, "Tensor constructor");
     data.resize(kTotal, fill);
 }
 
@@ -138,7 +138,7 @@ float& Tensor::at4(int d0, int d1, int d2, int d3) {
     detail::checkAxisIndex(*this, 1, d1, "Tensor::at4");
     detail::checkAxisIndex(*this, 2, d2, "Tensor::at4");
     detail::checkAxisIndex(*this, 3, d3, "Tensor::at4");
-    return data[((d0 * shape[1] + d1) * shape[2] + d2)*shape[3]+d3];
+    return data[((d0 * shape[1] + d1) * shape[2] + d2) * shape[3] + d3];
 }
 float Tensor::at4(int d0, int d1, int d2, int d3) const {
     detail::checkRank(*this, 4, "Tensor::at4");
@@ -146,8 +146,18 @@ float Tensor::at4(int d0, int d1, int d2, int d3) const {
     detail::checkAxisIndex(*this, 1, d1, "Tensor::at4");
     detail::checkAxisIndex(*this, 2, d2, "Tensor::at4");
     detail::checkAxisIndex(*this, 3, d3, "Tensor::at4");
-    return data[((d0 * shape[1] + d1) * shape[2] + d2)*shape[3]+d3];
+    return data[((d0 * shape[1] + d1) * shape[2] + d2) * shape[3] + d3];
 }
+
+void Tensor::reshapeChecked(const std::vector<int>& new_shape, const char* caller) {
+    const size_t new_total = detail::checkedNumel(new_shape, caller);
+    if (new_total != data.size()) {
+        throw std::runtime_error(std::string(caller) + ": cannot reshape tensor with " + std::to_string(data.size()) +
+                                 " elements into shape with " + std::to_string(new_total) + " elements");
+    }
+    this->shape = new_shape;
+}
+
 // Create a 1D tensor
 Tensor makeTensor1D(int d0, float fill) {
     return Tensor({d0}, fill);

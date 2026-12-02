@@ -20,4 +20,7 @@ Tensor softmax(const Tensor& x) {
 Tensor swiGlu(const Tensor& gate, const Tensor& up) {
     return swiGluDispatch(gate, up, defaultOpsMode());
 }
+void rope(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type){
+    return ropeDispatch(q, k, pos, theta, rope_type, defaultOpsMode());
+}
 }  // namespace mllama

@@ -9,8 +9,8 @@ struct Tensor {
     std::vector<int> shape;
     Tensor() = default;
     explicit Tensor(const std::vector<int>& input_shape, float fill = 0.0f);
-    Tensor(const Tensor&) = default;               // 默认拷贝构造
-    Tensor& operator=(const Tensor&) = default;    // 默认拷贝赋值
+    Tensor(const Tensor&) = default;             // 默认拷贝构造
+    Tensor& operator=(const Tensor&) = default;  // 默认拷贝赋值
     size_t totalShapeNum() const { return data.size(); };
     size_t dimsNum() const { return shape.size(); }
     // 计算展开结果
@@ -32,6 +32,9 @@ struct Tensor {
     float at4(int d0, int d1, int d2, int d3) const;
 
     float* getRowPtr(int row) { return &data[row * (totalShapeNum() / static_cast<size_t>(shape[0]))]; }
+
+    // 直接reshape，不符合时抛出异常，reshape只改变逻辑访问规则，不改变物理内存顺序
+    void reshapeChecked(const std::vector<int>& new_shape, const char* caller);
 };
 
 // Create a 1D tensor

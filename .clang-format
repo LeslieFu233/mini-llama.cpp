@@ -48,3 +48,4 @@ IncludeCategories:
 SortUsingDeclarations: true
 ReflowComments: true
 FixNamespaceComments: true
+AlignTrailingComments: true
