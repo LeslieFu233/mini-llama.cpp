@@ -75,6 +75,12 @@ target_link_libraries(sampler_test PRIVATE mllama_core GTest::gtest GTest::gtest
 target_compile_options(sampler_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(sampler_test)
 
+# RadixTree 测试：tests/radix_tree_test.cc
+add_executable(radix_tree_test tests/radix_tree_test.cc)
+target_link_libraries(radix_tree_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(radix_tree_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(radix_tree_test)
+
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)
 target_link_libraries(bpe_tokenizer_demo PRIVATE mllama_core)

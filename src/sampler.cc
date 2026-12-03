@@ -1,8 +1,8 @@
 #include "mllama/sampler.h"
 
 #include <algorithm>
-#include <vector>
 #include <stdexcept>
+#include <vector>
 
 #include "mllama/ops.h"
 
