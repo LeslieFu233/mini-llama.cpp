@@ -62,6 +62,72 @@ void forwardRope(const MllamaModel& model, Tensor& q, Tensor& k, int pos, float 
     // TODO(LeslieFu): 实现cuda逻辑
     return;
 }
+Tensor forwardSoftmax(const MllamaModel& model, const Tensor& x) {
+    if (!model.cuda_weights) {
+        return softmax(x);
+    }
+    // TODO(LeslieFu): 实现cuda逻辑
+    return {};
+}
+Tensor forwardAttention(const MllamaModel& model, const Tensor& q, const Tensor& k, const Tensor& v, int pos, int layer,
+                        KvCache& kv_cache, int n_heads, int n_kv_heads, int head_dim) {
+    // 此处已经写入了当前位置的k，v到cache
+    kv_cache.write(layer, pos, k, v);
+
+    Tensor attn_out({n_heads, head_dim}, 0.0f);
+    // softmax计算前的缩放因子
+    float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+
+    // head_seq: q的头的序号
+    auto compute_head = [&](int head_seq) {
+        // 首先计算它对应的kvHeadSeq
+        const int kvHeadSeq = head_seq / (n_heads / n_kv_heads);
+        const int qHeadBase = head_seq * head_dim;
+        std::vector<float> score_head(pos + 1, 0.0f);
+
+        // 计算单个head的 q_head x k_cache_head
+        for (int t = 0; t <= pos; t++) {
+            const float* k_cache = kv_cache.keyPtr(layer, pos, kvHeadSeq);
+            float dot = 0.0f;
+            for (int d_h = 0; d_h < head_dim; d_h++) {
+                dot += q.data[qHeadBase + d_h] * k_cache[d_h];
+            }
+            score_head[t] = dot * scale;
+        }
+        Tensor scores({pos + 1}, 0.0f);
+        scores.data = std::move(score_head);
+        Tensor probs = forwardSoftmax(model, scores);
+        for (int t = 0; t <= pos; t++) {
+            const float qk = scores.data[t];
+            const float* v_cache = kv_cache.valuePtr(layer, t, kvHeadSeq);
+            for (int d_h = 0; d_h < head_dim; d_h++) {
+                // 虽然我们是取kvcache中的部分头计算，但最终注意力按q拼接
+                attn_out.data[qHeadBase + d_h] += v_cache[d_h] * qk;
+            }
+        }
+    };
+    for (int h = 0; h < n_heads; h++) {
+        compute_head(h);
+    }
+    return attn_out;
+}
+Tensor forwardSwiGlu(const MllamaModel& model, const Tensor& gate, const Tensor& up) {
+    if (!model.cuda_weights) {
+        return swiGlu(gate, up);
+    }
+    // TODO(LeslieFu): 实现cuda逻辑
+    return {};
+}
+Tensor forwardFFN(const MllamaModel& model, const std::string& layer_prefix, const Tensor& h, const LayerWeights& lw) {
+    if (!model.cuda_weights) {
+        Tensor gate = forwardLinear(model, layer_prefix + "w_gate", h, lw.w_gate);
+        Tensor up = forwardLinear(model, layer_prefix + "w_up", h, lw.w_up);
+        Tensor ff = forwardLinear(model, layer_prefix + "w_down", forwardSwiGlu(model, gate, up), lw.w_down);
+        return ff;
+    }
+    // TODO(LeslieFu): 实现cuda逻辑
+    return {};
+}
 Tensor forwardLayer(MllamaContext& ctx, const MllamaModel& model, const Tensor& x, int layer, const LayerWeights& lw,
                     const ModelConfig& c) {
     int dim = c.dim;
@@ -82,9 +148,24 @@ Tensor forwardLayer(MllamaContext& ctx, const MllamaModel& model, const Tensor& 
     q.reshapeChecked({n_heads, head_dim}, "forward_layer q");
     k.reshapeChecked({n_kv_heads, head_dim}, "forward_layer k");
     v.reshapeChecked({n_kv_heads, head_dim}, "forward_layer v");
-    forwardRope(model, q, k, pos, c.rope_theta, c.rope_type);               
+    forwardRope(model, q, k, pos, c.rope_theta, c.rope_type);
+
+    // Compute attention
+    Tensor attn_out = forwardAttention(model, q, k, v, pos, layer, ctx.kv_cache, n_heads, n_kv_heads, head_dim);
+
+    // Project and residual
+    attn_out.reshapeChecked({1, n_heads * head_dim}, "forward_layer attn_out");
+    Tensor attn_proj = forwardLinear(model, layer_prefix + "wo", attn_out, lw.wo);
+    attn_proj.reshapeChecked({dim}, "forward_layer attn_proj 1d");
+    add(attn_proj, x);
+
+    // FFN Sublayer
+    Tensor h2 = forwardRmsNorm(model, attn_proj, lw.ffn_norm, c.rms_norm_eps);
+    Tensor ff = forwardFFN(model, layer_prefix, h2, lw);
+    add(ff, attn_proj);
+    return ff;
     // TODO(LeslieFu): 实现cuda逻辑
-    return {};
+    // return {};
 }
 }  // namespace detail
 Tensor forwardToken(MllamaContext& ctx, const MllamaModel& model, int token) {
@@ -92,6 +173,8 @@ Tensor forwardToken(MllamaContext& ctx, const MllamaModel& model, int token) {
     const ModelConfig& c = model.config;
     int n_layers = c.n_layers;
 
+    // TODO(LeslieFu): 补充token->embedded向量
+    // TODO(LeslieFu): 补充逐层计算transformer的细节以及最终的rmsnorm归一化
     return {};
 }
 }  // namespace mllama

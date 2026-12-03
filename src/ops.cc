@@ -17,8 +17,15 @@ Tensor rmsNorm(const Tensor& x, const Tensor& w, float eps) {
 Tensor softmax(const Tensor& x) {
     return softmaxDispatch(x, defaultOpsMode());
 }
+int argMax(const Tensor& x) {
+    return argMaxDispatch(x, defaultOpsMode());
+}
+
 Tensor swiGlu(const Tensor& gate, const Tensor& up) {
     return swiGluDispatch(gate, up, defaultOpsMode());
+}
+void add(Tensor &dst, const Tensor &src) {
+    return addDispatch(dst, src, defaultOpsMode());
 }
 void rope(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type){
     return ropeDispatch(q, k, pos, theta, rope_type, defaultOpsMode());

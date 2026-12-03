@@ -69,6 +69,12 @@ target_link_libraries(element_wise_test PRIVATE mllama_core GTest::gtest GTest::
 target_compile_options(element_wise_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(element_wise_test)
 
+# 采样器测试：tests/sampler_test.cc
+add_executable(sampler_test tests/sampler_test.cc)
+target_link_libraries(sampler_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(sampler_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(sampler_test)
+
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)
 target_link_libraries(bpe_tokenizer_demo PRIVATE mllama_core)

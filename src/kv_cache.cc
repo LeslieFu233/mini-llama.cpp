@@ -17,7 +17,11 @@ void require4DCacheShape(const Tensor& t, const char* name) {
 
 KvCache::KvCache(int n_layers, int max_seq_len, int n_kv_heads, int head_dim)
     : keys(makeTensor4D(n_layers, max_seq_len, n_kv_heads, head_dim)),
-      values(makeTensor4D(n_layers, max_seq_len, n_kv_heads, head_dim)) {}
+      values(makeTensor4D(n_layers, max_seq_len, n_kv_heads, head_dim)) {
+    head_stride = static_cast<size_t>(head_dim);
+    pos_stride = static_cast<size_t>(n_kv_heads)*head_stride;
+    layer_stride = static_cast<size_t>(max_seq_len)*pos_stride;
+}
 
 // k: [n_kv_heads, head_dim]
 // v: [n_kv_heads, head_dim]
@@ -42,13 +46,9 @@ void KvCache::write(int layer, int pos, const Tensor& k, const Tensor& v) {
         throw std::out_of_range("KvCache::write tensor shape does not match cache shape");
     }
 
-    size_t layer_stride = static_cast<size_t>(keys.shape[1] * keys.shape[2] * keys.shape[3]);
-    size_t pos_stride = static_cast<size_t>(keys.shape[2] * keys.shape[3]);
-    size_t head_stride = static_cast<size_t>(head_dim);
-
     size_t base = layer * layer_stride + pos * pos_stride;
 
-    for (int h = 0; h < n_kv_heads; ++h) {
+    for (size_t h = 0; h < n_kv_heads; ++h) {
         size_t offset = base + h * head_stride;
         std::memcpy(&keys.data[offset], &k.data[h * head_dim], head_dim * sizeof(float));
         std::memcpy(&values.data[offset], &v.data[h * head_dim], head_dim * sizeof(float));
@@ -61,9 +61,6 @@ const float* KvCache::keyPtr(int layer, int pos, int kv_head) const {
         kv_head >= keys.shape[2]) {
         throw std::out_of_range("KvCache::KeyPtr FlatIndex out of range");
     }
-    size_t layer_stride = static_cast<size_t>(keys.shape[1] * keys.shape[2] * keys.shape[3]);
-    size_t pos_stride = static_cast<size_t>(keys.shape[2] * keys.shape[3]);
-    size_t head_stride = static_cast<size_t>(keys.shape[3]);
     return &keys.data[layer * layer_stride + pos * pos_stride + kv_head * head_stride];
 }
 
@@ -73,9 +70,6 @@ const float* KvCache::valuePtr(int layer, int pos, int kv_head) const {
         kv_head >= values.shape[2]) {
         throw std::out_of_range("KvCache::ValuePtr FlatIndex out of range");
     }
-    size_t layer_stride = static_cast<size_t>(values.shape[1] * values.shape[2] * values.shape[3]);
-    size_t pos_stride = static_cast<size_t>(values.shape[2] * values.shape[3]);
-    size_t head_stride = static_cast<size_t>(values.shape[3]);
     return &values.data[layer * layer_stride + pos * pos_stride + kv_head * head_stride];
 }
 }  // namespace mllama

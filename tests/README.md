@@ -7,18 +7,19 @@
 |---|---|
 | 测试框架 | GoogleTest（`libgtest-dev`），驱动方式 `ctest` |
 | 语言标准 | C++17 |
-| 用例总数 | **94**（5 个测试可执行文件） |
+| 用例总数 | **119**（6 个测试可执行文件） |
 | 被测代码 | `include/mllama/`、`src/`（测试代码不修改被测代码） |
 
 ## 1. 被测对象与测试文件映射
 
 | 测试文件 | CMake 目标 | 被测接口 | 被测实现 | 用例数 |
 |---|---|---|---|---|
-| `tests/tensor_test.cc` | `tensor_test` | `Tensor` 构造/查询/下标/工厂 | `include/mllama/tensor.h`、`src/tensor.cc` | 26 |
+| `tests/tensor_test.cc` | `tensor_test` | `Tensor` 构造/查询/下标/工厂 | `include/mllama/tensor.h`、`src/tensor.cc` | 29 |
 | `tests/matmul_test.cc` | `matmul_test` | `matmul`、`matmulDispatch` | `src/ops_impl/matmul_impl.cc` | 18 |
 | `tests/linear_test.cc` | `linear_test` | `linear`、`linearDispatch` | `src/ops_impl/linear_impl.cc` | 19 |
 | `tests/normalize_test.cc` | `normalize_test` | `rmsNorm`、`softmax` 及各自 Dispatch | `src/ops_impl/normalize_impl.cc` | 20 |
 | `tests/element_wise_test.cc` | `element_wise_test` | `swiGlu`、`swiGluDispatch` | `src/ops_impl/element_wise.cc` | 11 |
+| `tests/sampler_test.cc` | `sampler_test` | `MllamaSampler`、`sampleGreedy`、`sampleTopK` | `include/mllama/sampler.h`、`src/sampler.cc` | 22 |
 
 ## 2. 测试环境与运行方法
 
@@ -38,8 +39,8 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 ./build/element_wise_test --gtest_filter='SwiGluTest.*:SwiGluContractTest.*'  # 多套件
 ```
 
-> ⚠ 当前构建阻塞：`rmsNormDispatch` 头文件声明（3 参）与实现（4 参）不一致导致
-> `undefined reference`，修复前所有测试目标无法链接（见 §6 缺陷 D1）。
+> 当前已知失败：`SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap`（缺陷 D4，见 §6），
+> 其余 118 项通过。
 
 ## 3. 测试方法
 
@@ -53,6 +54,8 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | M6 | 模式一致性 | `OpsMode` 四种模式（kNaive/kThreaded/kSimd/kThreadedSimd）结果逐位一致；`wrapper ≡ dispatch(默认模式)` |
 | M7 | 无副作用 | 调用前后输入张量 `data` 逐位不变（`==` 精确比较） |
 | M8 | 形状契约 | 输出 `shape`/`data.size()` 精确断言（如 linear 输出维度跟 `out_feature`） |
+| M9 | 随机可复现与必然性契约 | 同种子构造的对象产出序列逐项相等（完全确定）；结果必属合法集合（如 top-k 集合、[0, numel)），与种子无关 |
+| M10 | 统计分布检验 | 固定种子 + 大样本 + 超宽分布容差（±13σ 量级）验证分布形态，避免 flaky；跨 stdlib 稳健 |
 
 **浮点容差策略**：
 
@@ -63,6 +66,7 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | oracle 对照、概率和为 1（M2/M4） | `EXPECT_NEAR` | 1e-5（实现 float 累加 vs 参考 double） |
 | 渐近性质（如 sigmoid(10)≈1） | `EXPECT_NEAR` | 1e-4 |
 | 逐位一致性（模式/输入不变/对合） | `==`（vector 精确） | 0 |
+| 统计分布（M10） | `EXPECT_GT/LT` 区间断言 | ±13σ 量级（如 2000 样本取 [700,1300]） |
 
 **辅助设施**（各测试文件内匿名命名空间）：
 
@@ -75,7 +79,7 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 
 方法列中 `M1/M8` 表示该用例同时使用两种方法。
 
-### 4.1 Tensor（tensor_test.cc，26 项）
+### 4.1 Tensor（tensor_test.cc，29 项）
 
 | # | 用例（Suite.Name） | 测试项 | 方法 | 预期结果 |
 |---|---|---|---|---|
@@ -105,6 +109,9 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | 24 | TensorFactoryTest.MakeTensor2DCreatesFilledMatrix | makeTensor2D | M1/M8 | 同上（2D） |
 | 25 | TensorFactoryTest.MakeTensor3DCreatesFilledCube | makeTensor3D | M1/M8 | 同上（3D） |
 | 26 | TensorFactoryTest.MakeTensor4DCreatesFilledTensor | makeTensor4D | M1/M8 | 同上（4D） |
+| 27 | TensorAt4Test.At4MatchesRowMajorOrder | at4 下标公式与可写性 | M1 | = ((d0·s1+d1)·s2+d2)·s3+d3，写后 `data[下标]` 更新 |
+| 28 | TensorAt4Test.At4ThrowsOnIndexOutOfRange | at4 全下标校验（含 d3） | M3/M5 | 边界正例不抛；越界抛 `std::out_of_range` |
+| 29 | TensorAt4Test.ConstAt4ReturnsElementValue | const 版返回元素值 | M1 | 返回正确元素（曾缺 return） |
 
 ### 4.2 matmul（matmul_test.cc，18 项）
 
@@ -204,13 +211,46 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | 10 | SwiGluModeTest.WrapperMatchesDispatchWithDefaultMode | wrapper 一致性 | M6 | swiGlu ≡ dispatch(默认) 逐位 |
 | 11 | SwiGluModeTest.AllModesProduceSameResult | 四模式一致 | M6 | 逐位相同 |
 
+### 4.6 sampler（sampler_test.cc，22 项）
+
+语义契约：`greedy = argMax`（平手取首个最大）；`top_k==1` 或 `temperature<1e-6` 走 greedy；
+否则取 top-k 候选做 `softmax(候选/temperature)` 轮盘采样（须在候选内减最大值防溢出）；
+`top_k >` 候选数时钳制；异常（`std::runtime_error`）：空 logits / 非有限 logits /
+温度非有限或 <0 / `top_k <= 0`。
+（用例头注释的随机原则 R1~R4 分别对应 M9、M9、M10、M5。）
+
+| # | 用例 | 测试项 | 方法 | 预期结果 |
+|---|---|---|---|---|
+| 1 | SamplerGreedyTest.PicksMaxIndex | greedy 取最大下标 | M1 | [1,5,3] → 1 |
+| 2 | SamplerGreedyTest.PicksFirstMaxOnTies | 平手取首个最大（现状契约） | M1 | [5,5,1] → 0 |
+| 3 | SamplerGreedyTest.HandlesNegativeLogits | 负 logits | M1 | [-3,-1,-7] → 1 |
+| 4 | SamplerGreedyTest.PicksLastElement | 最大在末位 | M1/M5 | [1,2,3] → 2 |
+| 5 | SamplerGreedyTest.Flattens2DLogits | 2D 按扁平候选处理（现状契约） | M1 | 扁平最大下标 4 → 4 |
+| 6 | SamplerGreedyTest.LegacyFreeFunctionMatchesStatic | legacy 自由函数一致 | M6 | 与静态版同值 |
+| 7 | SamplerGreedyTest.ThrowsOnEmptyLogits | 空 logits | M3 | `std::runtime_error` |
+| 8 | SamplerGreedyTest.ThrowsOnNonFiniteLogits | NaN / ±inf logits | M3 | `std::runtime_error` |
+| 9 | SamplerTopKTest.TopKOneIsGreedy | top_k=1 退化 greedy | M5 | = argMax |
+| 10 | SamplerTopKTest.ZeroTemperatureIsGreedy | T=0 退化 greedy | M5 | = argMax |
+| 11 | SamplerTopKTest.TinyTemperatureIsGreedy | T<1e-6 退化 greedy | M5 | = argMax |
+| 12 | SamplerTopKTest.TopKLargerThanVocabClamps | top_k > 候选数钳制 | M5 | 不崩，结果在候选内 |
+| 13 | SamplerTopKTest.ResultWithinRange | 结果范围 [0, numel) | M9 | 32 次全部合法 |
+| 14 | SamplerContractTest.ThrowsOnEmptyLogits | 空 logits（sampleTopK） | M3 | `std::runtime_error` |
+| 15 | SamplerContractTest.ThrowsOnNonFiniteLogits | 非有限 logits | M3 | `std::runtime_error` |
+| 16 | SamplerContractTest.ThrowsOnNegativeTemperature | 负温度 | M3 | `std::runtime_error` |
+| 17 | SamplerContractTest.ThrowsOnNonFiniteTemperature | NaN / inf 温度 | M3 | `std::runtime_error` |
+| 18 | SamplerContractTest.ThrowsOnNonPositiveTopK | top_k ≤ 0 | M3 | `std::runtime_error` |
+| 19 | SamplerRandomTest.SameSeedReproducesSameSequence | 同种子逐项相同 | M9 | 20 次序列两两相等 |
+| 20 | SamplerRandomTest.ResultAlwaysWithinTopKSet | 结果必属 top-k 集合 | M9 | 8 种子 × 4 次 ∈ {1,3,4} |
+| 21 | SamplerRandomTest.UniformLogitsGiveRoughlyUniformDistribution | 等值 logits 均匀分布 | M10 | 2000 样本 35%~65% |
+| 22 | SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap | 大间隔数值稳定（防 exp 溢出） | M5/M9 | 全部返回最大项（当前红，见 §6 D4） |
+
 ## 5. 命名与组织规范
 
 - **测试文件**：`tests/<模块>_test.cc`，与被测实现文件一一对应（`normalize_test.cc` 覆盖 rmsNorm+softmax 两个同文件算子）。
 - **测试套件**：`<模块><类别>Test`，类别词固定为：
   `Construct`（构造）/ `Query`（查询）/ `Access`（访问）/ `Factory`（工厂）/
   `Value`（数值）/ `Oracle`（对照）/ `Shape`（形状）/ `Contract`（异常与副作用）/
-  `Mode`（分发与模式）。
+  `Mode`（分发与模式）/ `Greedy`（贪心语义）/ `TopK`（采样主路径）/ `Random`（随机契约）。
 - **用例名**：PascalCase，动宾或性质描述（如 `ThrowsOnShapeMismatch`、`IsShiftInvariant`）。
 - **同名套件约定**：`OpsModeTest` 在 matmul/linear 两个二进制中各自成立（gtest 套件名在进程内唯一即可）。
 - **helper**：`makeXxx`（构造）、`referenceXxx`（oracle）、`expectXxx`（断言），放各文件匿名命名空间，不跨文件共享。
@@ -224,6 +264,10 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | D1 `rmsNormDispatch` 签名不匹配（声明 3 参 / 定义 4 参） | 全部目标链接失败 `undefined reference` | `include/mllama/ops.h:27`、`src/ops_impl/normalize_impl.cc:44` | 头文件声明补 `float eps`；`ops.cc` 的 wrapper 调用同步加 `eps` |
 | D2 softmax 用 `*std::max(begin,end)` 解引用 end()（UB，读到垃圾最大值） | `SoftmaxTest.IsNumericallyStableForLargeValues`、`SoftmaxTest.IsShiftInvariant`、`SoftmaxModeTest.AllModesProduceSameResult` | `src/ops_impl/normalize_impl.cc:28` | `std::max` → `std::max_element` |
 | D3 swiGlu 的 sigmoid 符号反（`exp(x)` 应为 `exp(-x)`） | `SwiGluTest` 全部 5 个值类用例 | `src/ops_impl/element_wise.cc:10` | `std::exp(-gate)` |
+| D4 sampleTopK 的 `max_logit` 只在替换分支更新、填充阶段漏记 → exp 溢出 inf/NaN → 退回任意 fallback | `SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap` | `src/sampler.cc:53,65` | 候选确定后取候选最大值作为减 max 基准 |
+
+> 状态更新（2026-12-03）：D1（rmsNormDispatch 签名）、D2（softmax `std::max` UB，
+> 已改为手写求 max 循环）、D3（swiGlu 符号）均已修复并回归通过；当前仅 D4 待修。
 
 备注：
 

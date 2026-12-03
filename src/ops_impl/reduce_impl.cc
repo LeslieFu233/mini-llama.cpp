@@ -41,6 +41,18 @@ Tensor softmaxNaive(const Tensor& x) {
     return softmax_norm;
 }
 
+int argMaxNaive(const Tensor& x) {
+    int best = 0;
+    float best_val = x.data[0];
+    for (size_t i = 1; i < x.data.size(); ++i) {
+        if (x.data[i] > best_val) {
+            best_val = x.data[i];
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
 }  // namespace detail
 
 Tensor rmsNormDispatch(const Tensor& x, const Tensor& w, float eps, OpsMode mode) {
@@ -50,7 +62,7 @@ Tensor rmsNormDispatch(const Tensor& x, const Tensor& w, float eps, OpsMode mode
     if (x.shape[0] != w.shape[0]) {
         throw std::runtime_error("x input and weight's shape must be same.");
     }
-    // TODO: 这里先实现naive版本的
+    // TODO(LeslieFu): 这里先实现naive版本的
     return detail::rmsNormNaive(x, w, eps);
 }
 
@@ -58,7 +70,16 @@ Tensor softmaxDispatch(const Tensor& x, OpsMode mode) {
     if (x.dimsNum() != 1 || x.data.size() == 0) {
         throw std::runtime_error("x inputmust be 1D tensor.");
     }
-    // TODO: 这里先实现naive版本的
+    // TODO(LeslieFu): 这里先实现naive版本的
     return detail::softmaxNaive(x);
 }
+
+int argMaxDispatch(const Tensor& x, OpsMode mode) {
+    if (x.totalShapeNum() == 0) {
+        throw std::runtime_error("ArgMax: cannot compute ArgMax of empty tensor");
+    }
+    // TODO(LeslieFu): 这里先实现naive版本的
+    return detail::argMaxNaive(x);
+}
+
 }  // namespace mllama

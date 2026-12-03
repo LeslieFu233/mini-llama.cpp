@@ -3,6 +3,14 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
+2026-12-02
+----------
+**Done**
+- 学习KV cache的作用，并理解其设计源于生成式模型无法看到未来token的状态，以及q不缓存的原因，实现kvcache类和相关函数
+- 理解GQA分组查询注意力的设计，其中Q注意力头数大于K,V,后两者的token logits数也更少，在保证模型表现的情况下减少了内存占用和计算次数
+- 理解prefill(批量处理token，用于初始化kvcache)和decode(处理单个token并更新kvcache)的作用和区别
+- 实现transformer 单层layer计算中的 rmsnorm -> qkv投影 -> reshape多头 -> rope 部分
+
 2026-12-01
 ----------
 **Done**

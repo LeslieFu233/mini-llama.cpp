@@ -12,6 +12,13 @@ Tensor swiGlu(const Tensor& gate, const Tensor& up) {
     }
     return swi_glu;
 }
+
+void add(Tensor &dst, const Tensor &src){
+    for (size_t i = 0; i < dst.data.size(); i++) {        
+        dst.data[i] += src.data[i];
+    }
+}
+
 }  // namespace detail
 Tensor swiGluDispatch(const Tensor& gate, const Tensor& up, OpsMode mode) {
     if (gate.shape != up.shape) {
@@ -19,5 +26,14 @@ Tensor swiGluDispatch(const Tensor& gate, const Tensor& up, OpsMode mode) {
     }
     // TODO: 这里先实现naive版本的
     return detail::swiGlu(gate, up);
+}
+void addDispatch(Tensor &dst, const Tensor &src, OpsMode mode)
+{
+    if (dst.shape != src.shape)
+    {
+        throw std::runtime_error("add's dst and src mat must be the same size.");
+    }
+    // TODO: 这里先实现naive版本的
+    return detail::add(dst, src);
 }
 }  // namespace mllama
