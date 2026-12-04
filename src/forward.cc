@@ -15,7 +15,6 @@ void validateForwardInputs(const MllamaContext& ctx, const MllamaModel& model, i
         throw std::out_of_range("ForwardToken position out of range");
     }
 }
-
 Tensor forwardRmsNorm(const MllamaModel& model, const Tensor& x, const Tensor& w, float eps) {
     if (!model.cuda_weights) {
         return rmsNorm(x, w, eps);
@@ -176,5 +175,21 @@ Tensor forwardToken(MllamaContext& ctx, const MllamaModel& model, int token) {
     // TODO(LeslieFu): 补充token->embedded向量
     // TODO(LeslieFu): 补充逐层计算transformer的细节以及最终的rmsnorm归一化
     return {};
+}
+Tensor forwardBatch(MllamaContext& ctx, const MllamaModel& model, const MiniBatch& batch) {
+    if (batch.numTokens() == 0) {
+        throw std::runtime_error("ForwardBatch: empty batch");
+    }
+    if (batch.tokens.size() != batch.positions.size()) {
+        throw std::runtime_error("ForwardBatch: tokens and positions size mismatch");
+    }
+
+    Tensor logits;
+    for (int i = 0; i < batch.numTokens(); ++i) {
+        ctx.pos = batch.positions[i];
+        logits = forwardToken(ctx, model, batch.tokens[i]);
+        ctx.token_history.push_back(batch.tokens[i]);
+    }
+    return logits;
 }
 }  // namespace mllama
