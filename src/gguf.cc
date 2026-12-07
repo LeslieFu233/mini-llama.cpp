@@ -422,5 +422,358 @@ bool GgufReader::load(const std::string& path) {
         load_error = "too many metadata entries: " + std::to_string(n_metadata);
         return false;
     }
+    // Metadata
+    metadata.reserve(n_metadata);
+    std::unordered_set<std::string> metadata_keys;
+    for (uint64_t i = 0; i < n_metadata; ++i) {
+        GgufMetadataKv kv;
+        if (!detail::readString(f, kv.key)) {
+            load_error = "failed to read metadata key at FlatIndex " + std::to_string(i);
+            return false;
+        }
+        if (!metadata_keys.insert(kv.key).second) {
+            load_error = "duplicate metadata key: " + kv.key;
+            return false;
+        }
+        if (!detail::readU32(f, kv.type)) {
+            load_error = "failed to read metadata type for key: " + kv.key;
+            return false;
+        }
+        if (!detail::readValueAsString(f, kv.type, kv.value_str)) {
+            load_error = "failed to read metadata value for key: " + kv.key;
+            return false;
+        }
+        metadata.push_back(std::move(kv));
+    }
+
+    // 存储Tensor的元信息: name, shape, type, data_offset
+    tensors.reserve(n_tensors);
+    for (uint64_t i = 0; i < n_tensors; ++i) {
+        GgufTensorInfo info;
+        if (!detail::readString(f, info.name)) {
+            load_error = "failed to read tensor name at FlatIndex " + std::to_string(i);
+            return false;
+        }
+        uint32_t n_dims = 0;
+        if (!detail::readU32(f, n_dims)) {
+            load_error = "failed to read tensor n_dims for: " + info.name;
+            return false;
+        }
+        if (n_dims == 0 || n_dims > detail::kMaxTensorDims) {
+            load_error = "invalid tensor n_dims for: " + info.name;
+            return false;
+        }
+        info.shape.resize(n_dims);
+        for (uint32_t d = 0; d < n_dims; ++d) {
+            if (!detail::readU64(f, info.shape[d])) {
+                load_error = "failed to read tensor shape for: " + info.name;
+                return false;
+            }
+            if (info.shape[d] == 0) {
+                load_error = "invalid zero tensor dimension for: " + info.name;
+                return false;
+            }
+        }
+        if (!detail::readU32(f, info.type)) {
+            load_error = "failed to read tensor type for: " + info.name;
+            return false;
+        }
+        if (!detail::readU64(f, info.offset)) {
+            load_error = "failed to read tensor offset for: " + info.name;
+            return false;
+        }
+        tensors.push_back(std::move(info));
+    }
+    // 存储张量的名称
+    std::unordered_set<std::string> names;
+    for (const auto& tensor : tensors) {
+        if (!names.insert(tensor.name).second) {
+            load_error = "duplicate tensor name: " + tensor.name;
+            return false;
+        }
+    }
+
+    // 此处需要计算数据的张量偏移，因为张量数据是遵循对齐规则的，但是元数据有可能并不对齐，需要塞入对齐字节
+    // Compute data offset (aligned to general.alignment, default 32).
+    std::streampos current = f.tellg();
+    if (current < 0) {
+        load_error = "failed to determine GGUF data offset";
+        return false;
+    }
+    data_offset = static_cast<uint64_t>(current);
+    uint64_t alignment = detail::parseAlignment(metadata);
+    if (alignment == 0) {
+        load_error = "invalid general.alignment";
+        return false;
+    }
+    uint64_t padding = (alignment - (data_offset % alignment)) % alignment;
+    data_offset += padding;
+
+    f.seekg(0, std::ios::end);
+    std::streampos end = f.tellg();
+    if (end < 0 || static_cast<uint64_t>(end) < data_offset) {
+        load_error = "GGUF file ended before tensor data section";
+        return false;
+    }
+    uint64_t file_size = static_cast<uint64_t>(end);
+
+    for (const auto& tensor : tensors) {
+        uint64_t tensor_size = 0;
+        if (!detail::tensorDataSize(tensor, tensor_size)) {
+            load_error = "invalid tensor data size for: " + tensor.name;
+            return false;
+        }
+        if (tensor_size == 0) {
+            continue;
+        }
+
+        // 张量相对文件的偏移
+        uint64_t tensor_start = 0;
+        if (!detail::addChecked(data_offset, tensor.offset, tensor_start)) {
+            load_error = "tensor offset overflow for: " + tensor.name;
+            return false;
+        }
+        // 张量相对文件的结束位置的偏移
+        uint64_t tensor_end = 0;
+        if (!detail::addChecked(tensor_start, tensor_size, tensor_end)) {
+            load_error = "tensor data range overflow for: " + tensor.name;
+            return false;
+        }
+
+        if (tensor_end > file_size) {
+            load_error = "tensor data outside file bounds: " + tensor.name;
+            return false;
+        }
+    }
+
+    return true;
 }
+
+// ---------------------------------------------------------------------------
+// Typed metadata reading
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Internal: open GGUF, skip to metadata section, find key by name.
+// On success, f is positioned after the key string, before the type uint32.
+// ---------------------------------------------------------------------------
+
+bool openAndFindMetadataKey(std::ifstream& f, const std::string& path, const std::string& key, uint32_t& out_type) {
+    f.open(path, std::ios::binary);
+    if (!f.is_open()) {
+        return false;
+    }
+
+    // Skip magic (4) + version (4)
+    f.seekg(8, std::ios::beg);
+    if (!f.good()) {
+        return false;
+    }
+
+    uint64_t n_tensors = 0;
+    uint64_t n_metadata = 0;
+    if (!detail::readU64(f, n_tensors) || !detail::readU64(f, n_metadata)) {
+        return false;
+    }
+
+    for (uint64_t i = 0; i < n_metadata; ++i) {
+        std::string read_key;
+        if (!detail::readString(f, read_key)) {
+            return false;
+        }
+        uint32_t type = 0;
+        if (!detail::readU32(f, type)) {
+            return false;
+        }
+        if (read_key == key) {
+            out_type = type;
+            return true;
+        }
+        // Skip value
+        if (!detail::skipValue(f, type)) {
+            return false;
+        }
+    }
+    return false;  // key not found
+}
+
+bool ggufGetMetadataInt(const std::string& path, const std::string& key, int64_t& out) {
+    std::ifstream f;
+    uint32_t type = 0;
+    if (!openAndFindMetadataKey(f, path, key, type)) {
+        return false;
+    }
+    switch (type) {
+        case kGgufTypeUint8: {
+            uint8_t v = 0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeInt8: {
+            int8_t v = 0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeUint16: {
+            uint16_t v = 0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeInt16: {
+            int16_t v = 0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeUint32: {
+            uint32_t v = 0;
+            if (!detail::readU32(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeInt32: {
+            int32_t v = 0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeUint64: {
+            uint64_t v = 0;
+            if (!detail::readU64(f, v)) {
+                return false;
+            }
+            out = static_cast<int64_t>(v);
+            return true;
+        }
+        case kGgufTypeInt64: {
+            int64_t v = 0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = v;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+bool ggufGetMetadataFloat(const std::string& path, const std::string& key, double& out) {
+    std::ifstream f;
+    uint32_t type = 0;
+    if (!openAndFindMetadataKey(f, path, key, type)) {
+        return false;
+    }
+    switch (type) {
+        case kGgufTypeFloat32: {
+            float v = 0.0f;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = static_cast<double>(v);
+            return true;
+        }
+        case kGgufTypeFloat64: {
+            double v = 0.0;
+            if (!detail::readLe(f, v)) {
+                return false;
+            }
+            out = v;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+bool ggufGetMetadataString(const std::string& path, const std::string& key, std::string& out) {
+    std::ifstream f;
+    uint32_t type = 0;
+    if (!openAndFindMetadataKey(f, path, key, type)) {
+        return false;
+    }
+    if (type != kGgufTypeString) {
+        return false;
+    }
+    return detail::readString(f, out);
+}
+
+bool ggufGetMetadataStringArray(const std::string& path, const std::string& key, std::vector<std::string>& out) {
+    std::ifstream f;
+    uint32_t type = 0;
+    if (!openAndFindMetadataKey(f, path, key, type)) {
+        return false;
+    }
+    if (type != kGgufTypeArray) {
+        return false;
+    }
+    uint32_t elem_type = 0;
+    uint64_t len = 0;
+    if (!detail::readU32(f, elem_type) || !detail::readU64(f, len)) {
+        return false;
+    }
+    if (elem_type != kGgufTypeString) {
+        return false;
+    }
+    if (len > detail::kMaxArrayElements) {
+        return false;
+    }
+    out.clear();
+    out.reserve(len);
+    for (uint64_t i = 0; i < len; ++i) {
+        std::string s;
+        if (!detail::readString(f, s)) {
+            return false;
+        }
+        out.push_back(std::move(s));
+    }
+    return true;
+}
+
+bool ggufGetMetadataIntArray(const std::string& path, const std::string& key, std::vector<int32_t>& out) {
+    std::ifstream f;
+    uint32_t type = 0;
+    if (!openAndFindMetadataKey(f, path, key, type)) {
+        return false;
+    }
+    if (type != kGgufTypeArray) {
+        return false;
+    }
+    uint32_t elem_type = 0;
+    uint64_t len = 0;
+    if (!detail::readU32(f, elem_type) || !detail::readU64(f, len)) {
+        return false;
+    }
+    if (elem_type != kGgufTypeInt32) {
+        return false;
+    }
+    if (len > detail::kMaxArrayElements) {
+        return false;
+    }
+    out.clear();
+    out.reserve(len);
+    for (uint64_t i = 0; i < len; ++i) {
+        int32_t v = 0;
+        if (!detail::readLe(f, v)) {
+            return false;
+        }
+        out.push_back(v);
+    }
+    return true;
+}
+
 }  // namespace mllama

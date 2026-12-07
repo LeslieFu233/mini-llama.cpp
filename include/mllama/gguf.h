@@ -69,6 +69,7 @@ struct GgufReader {
     uint64_t data_offset = 0;  // absolute file offset where tensor data begins
 
     // Load and parse a GGUF file. Returns false on error (message in load_error).
+    // 此函数仅加载模型元数据和tensor元数据，并做文件大小校验，并不导入实际向量
     bool load(const std::string& path);
 
     std::string load_error;
