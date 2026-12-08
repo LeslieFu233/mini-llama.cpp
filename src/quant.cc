@@ -96,7 +96,38 @@ uint16_t floatToHalf(float f) {
 }
 
 }  // namespace detail
+std::vector<BlockQ80> quantizeToQ80(const Tensor& src) {
+    if (src.totalShapeNum() == 0) {
+        return {};
+    }
+    int row_size = src.dimsNum() >= 2 ? src.shape.back() : static_cast<int>(src.totalShapeNum());
+    int n_rows = src.dimsNum() >= 2 ? static_cast<int>(src.totalShapeNum()) / row_size : 1;
+    int row_blocks = (row_size + kQ80BlockSize - 1) / kQ80BlockSize;
+    size_t total_blocks = static_cast<size_t>(n_rows) * row_blocks;
+    std::vector<BlockQ80> blocks;
+    blocks.reserve(total_blocks);
+    for (int row = 0; row < n_rows; row++) {
+        int row_offset = row * row_size;
+        for (int rb = 0; rb < row_size; rb++) {
+            int base = row_offset + rb * kQ80BlockSize;
+            int block_end = std::min(base + kQ80BlockSize, row_offset + row_size);
+            int block_len = block_end - base;
+            float max_abs = 0.0f;
+            for(int k = base;k<block_end;k++)
+            {
+                float abs_val = std::abs(src.data[k]);
+                max_abs = std::max(max_abs, abs_val);
+            }
+            BlockQ80 block;
+            std::memset(&block, 0, sizeof(block));
+            if(max_abs>0.0f)
+            {}else{
 
+            }
+            // 此处是平凡类型，没指针，不需要move
+        }
+    }
+}
 Tensor dequantizeFromQ80(const std::vector<BlockQ80>& blocks, const std::vector<int>& gguf_shape) {
     size_t total = detail::checkedNumel(gguf_shape, "DequantizeFromQ80");
 

@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include "mllama/backend.h"
 #include "mllama/batch.h"
 #include "mllama/context.h"
+#include "mllama/debug.h"
 #include "mllama/forward.h"
 #include "mllama/gguf_loader.h"
 #include "mllama/model.h"
@@ -325,6 +327,7 @@ struct GenParams {
     int top_k = 40;
     unsigned int seed = 0;
     bool stream = true;
+    bool bench = false;  // 每轮结束打印 prefill/decode 性能
 };
 
 // 返回字符串里最后一个完整 UTF-8 字符的末尾字节下标（末尾不完整的多字节序列先不输出）
@@ -352,7 +355,7 @@ size_t utf8CompleteLen(const std::string& s) {
 
 // 对一段 prompt 跑 prefill + decode，边生成边打印，返回完整回复文本。
 std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const std::string& prompt,
-                          const GenParams& gp) {
+                          const GenParams& gp, BenchmarkResult& bench) {
     std::vector<int> ids = tok.encode(prompt);
     const int max_seq = model.config.max_seq_len;
     if (static_cast<int>(ids.size()) >= max_seq) {
@@ -362,7 +365,10 @@ std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const
 
     MllamaContext ctx(&model);
     // prefill：一次算完所有 prompt token，返回最后一个位置的 logits
+    bench.prefill_tokens = static_cast<int>(ids.size());
+    const auto prefill_start = RequestClock::now();
     Tensor logits = forwardBatch(ctx, model, MiniBatch::fromTokens(ids, 0));
+    bench.prefill_ms = elapsedMs(prefill_start);
     int pos = static_cast<int>(ids.size());  // forwardBatch 停在 P-1，decode 从 P 开始
 
     MllamaSampler sampler(gp.seed);
@@ -379,6 +385,8 @@ std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const
         }
     };
 
+    bench.decode_ms = 0.0;
+    bench.decode_tokens = 0;
     for (int step = 0; step < gp.n_predict && pos < max_seq; ++step) {
         const int next = (gp.temperature > 0.0f && gp.top_k > 0)
                              ? sampler.sampleTopK(logits, gp.temperature, gp.top_k)
@@ -391,7 +399,10 @@ std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const
             flush(false);
         }
         ctx.pos = pos++;  // 契约：位置由调用方推进
+        const auto decode_start = RequestClock::now();
         logits = forwardToken(ctx, model, next);
+        bench.decode_ms += elapsedMs(decode_start);
+        ++bench.decode_tokens;
     }
 
     if (gp.stream) {
@@ -405,7 +416,7 @@ std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const
 
 void printChatUsage(const char* prog) {
     std::cout << "Usage: " << prog
-              << " [gguf_path] [-p prompt] [-n N] [--temperature T] [--top-k K] [--seed S] [--no-stream]\n"
+              << " [gguf_path] [-p prompt] [-n N] [--temperature T] [--top-k K] [--seed S] [--no-stream] [--bench]\n"
               << "  default gguf: models/qwen2/Qwen2-0.5B-Instruct-Q8_0.gguf\n"
               << "  -p, --prompt <str>   one-shot prompt (omit for interactive REPL)\n"
               << "  -n, --n-predict <n>  max tokens to generate (default 64)\n"
@@ -413,6 +424,7 @@ void printChatUsage(const char* prog) {
               << "  --top-k <k>          top-k sampling (default 40; needs temperature > 0)\n"
               << "  --seed <S>           RNG seed (default 0 = random)\n"
               << "  --no-stream          print the whole reply at once\n"
+              << "  --bench              after each turn, print prefill/decode time and tokens/s\n"
               << "  -h, --help\n";
 }
 
@@ -435,8 +447,12 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
 
     if (oneshot) {
         session.addMessage("user", prompt_text);
-        generateReply(model, *tok, builder.build(session.messages), gp);
+        BenchmarkResult bench;
+        generateReply(model, *tok, builder.build(session.messages), gp, bench);
         std::cout << "\n";
+        if (gp.bench) {
+            std::cout << bench.format() << "\n";
+        }
         return 0;
     }
 
@@ -467,8 +483,12 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
         session.addMessage("user", line);
         const std::string prompt = builder.build(session.messages);
         term.printAssistantPrefix();
-        const std::string reply = generateReply(model, *tok, prompt, gp);
+        BenchmarkResult bench;
+        const std::string reply = generateReply(model, *tok, prompt, gp, bench);
         term.newLine();
+        if (gp.bench) {
+            term.printMessage(bench.format());
+        }
         session.addMessage("assistant", reply);
     }
     return 0;
@@ -509,6 +529,8 @@ int main(int argc, char** argv) {
             gp.seed = static_cast<unsigned int>(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "--no-stream") {
             gp.stream = false;
+        } else if (arg == "--bench") {
+            gp.bench = true;
         } else if (!arg.empty() && arg[0] != '-' && !gguf_set) {
             gguf_path = arg;
             gguf_set = true;
