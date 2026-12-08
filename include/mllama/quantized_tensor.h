@@ -24,6 +24,7 @@ struct BlockQ80 {
     int8_t qs[32];  // quantized values
 };
 static_assert(sizeof(BlockQ80) == sizeof(uint16_t) + kQ80BlockSize, "wrong Q8_0 block size");
+
 // ---------------------------------------------------------------------------
 // Q4_0 block layout (ggml / llama.cpp compatible)
 // Each block covers 32 elements, packed into 16 bytes.

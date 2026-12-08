@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include "mllama/quantized_tensor.h"
 
 namespace fp16 {}  // namespace fp16
 
@@ -128,13 +129,29 @@ std::vector<BlockQ80> quantizeToQ80(const Tensor& src) {
         }
     }
 }
-Tensor dequantizeFromQ80(const std::vector<BlockQ80>& blocks, const std::vector<int>& gguf_shape) {
-    size_t total = detail::checkedNumel(gguf_shape, "DequantizeFromQ80");
+void getBlockSizeFromQ80(const QuantizedTensor& q, int& row_size, int& n_rows, int& row_blocks){
+    size_t total = detail::checkedNumel(q.shape, "DequantizeFromQ80");
 
     // row_size是gguf shape的最内维
-    int row_size = gguf_shape.size() >= 2 ? gguf_shape.back() : static_cast<int>(total);
+    row_size = q.shape.size() >= 2 ? q.shape.back() : static_cast<int>(total);
     // gguf shape 外维总维度
-    int n_rows = gguf_shape.size() >= 2 ? static_cast<int>(total) / row_size : 1;
+    n_rows = q.shape.size() >= 2 ? static_cast<int>(total) / row_size : 1;
+    // 量化块不能跨行，这里计算的是最内维的块数
+    row_blocks = (row_size + kQ80BlockSize - 1) / kQ80BlockSize;
+    // 总块数应该是外维总维度*内维块数
+    size_t expected_blocks = static_cast<size_t>(n_rows) * row_blocks;
+    if (q.q8_0_data.size() != expected_blocks) {
+        throw std::runtime_error("DequantizeFromQ80: block count mismatch: expected " +
+                                 std::to_string(expected_blocks) + ", got " + std::to_string(q.q8_0_data.size()));
+    }
+}
+Tensor dequantizeFromQ80(const std::vector<BlockQ80>& blocks, const std::vector<int>& shape) {
+    size_t total = detail::checkedNumel(shape, "DequantizeFromQ80");
+
+    // row_size是gguf shape的最内维
+    int row_size = shape.size() >= 2 ? shape.back() : static_cast<int>(total);
+    // gguf shape 外维总维度
+    int n_rows = shape.size() >= 2 ? static_cast<int>(total) / row_size : 1;
     // 量化块不能跨行，这里计算的是最内维的块数
     int row_blocks = (row_size + kQ80BlockSize - 1) / kQ80BlockSize;
     // 总块数应该是外维总维度*内维块数
@@ -144,7 +161,7 @@ Tensor dequantizeFromQ80(const std::vector<BlockQ80>& blocks, const std::vector<
                                  std::to_string(expected_blocks) + ", got " + std::to_string(blocks.size()));
     }
 
-    Tensor dst(gguf_shape, 0.0f);
+    Tensor dst(shape, 0.0f);
     size_t block_idx = 0;
     for (int row = 0; row < n_rows; ++row) {
         int row_offset = row * row_size;
