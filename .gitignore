@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 *.dSYM/
 .claude/settings.local.json
+*.gguf

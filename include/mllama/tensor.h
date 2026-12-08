@@ -35,6 +35,7 @@ struct Tensor {
 
     // 直接reshape，不符合时抛出异常，reshape只改变逻辑访问规则，不改变物理内存顺序
     void reshapeChecked(const std::vector<int>& new_shape, const char* caller);
+    void assertShape(const std::vector<int>& expected, const char* caller) const;
 };
 
 // Create a 1D tensor
@@ -48,5 +49,6 @@ Tensor makeTensor3D(int d0, int d1, int d2, float fill = 0.0f);
 
 // Create a 4D tensor
 Tensor makeTensor4D(int d0, int d1, int d2, int d3, float fill = 0.0f);
-
+namespace detail{
+size_t checkedNumel(const std::vector<int>& shape, const char* caller);}
 }  // namespace mllama

@@ -7,7 +7,7 @@
 |---|---|
 | 测试框架 | GoogleTest（`libgtest-dev`），驱动方式 `ctest` |
 | 语言标准 | C++17 |
-| 用例总数 | **119**（6 个测试可执行文件） |
+| 用例总数 | **159**（8 个测试可执行文件） |
 | 被测代码 | `include/mllama/`、`src/`（测试代码不修改被测代码） |
 
 ## 1. 被测对象与测试文件映射
@@ -19,7 +19,9 @@
 | `tests/linear_test.cc` | `linear_test` | `linear`、`linearDispatch` | `src/ops_impl/linear_impl.cc` | 19 |
 | `tests/normalize_test.cc` | `normalize_test` | `rmsNorm`、`softmax` 及各自 Dispatch | `src/ops_impl/normalize_impl.cc` | 20 |
 | `tests/element_wise_test.cc` | `element_wise_test` | `swiGlu`、`swiGluDispatch` | `src/ops_impl/element_wise.cc` | 11 |
+| `tests/radix_tree_test.cc` | `radix_tree_test` | `RadixTree` insert/longestPrefix/clear | `include/mllama/radix_tree.h`、`src/radix_tree.cc` | 20 |
 | `tests/sampler_test.cc` | `sampler_test` | `MllamaSampler`、`sampleGreedy`、`sampleTopK` | `include/mllama/sampler.h`、`src/sampler.cc` | 22 |
+| `tests/forward_test.cc` | `forward_test` | `forwardToken`、`forwardBatch` 推理链路 | `include/mllama/forward.h`、`src/forward.cc` | 20 |
 
 ## 2. 测试环境与运行方法
 
@@ -39,8 +41,7 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 ./build/element_wise_test --gtest_filter='SwiGluTest.*:SwiGluContractTest.*'  # 多套件
 ```
 
-> 当前已知失败：`SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap`（缺陷 D4，见 §6），
-> 其余 118 项通过。
+> 当前状态（2026-12-08）：全量 **159 项通过**；D4 已修复。历史失败与缺陷映射见 §6。
 
 ## 3. 测试方法
 
@@ -244,13 +245,75 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | 21 | SamplerRandomTest.UniformLogitsGiveRoughlyUniformDistribution | 等值 logits 均匀分布 | M10 | 2000 样本 35%~65% |
 | 22 | SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap | 大间隔数值稳定（防 exp 溢出） | M5/M9 | 全部返回最大项（当前红，见 §6 D4） |
 
+### 4.7 radix tree（radix_tree_test.cc，20 项）
+
+语义契约：树存不同 token 序列集合；`size()` = 不同序列数（重复插入不计数，含空序列）；
+`longestPrefix(q)` = q 在树内的最长前缀长度（**经过非 terminal 节点也算命中**，前缀复用语义）；
+`clear()` 后可复用；移动构造把所有权交给目标对象。
+结构操作（分裂/合并）为私有，用"同一集合任意插入顺序 → 查询结果一致"的黑盒不变式验证。
+
+| # | 用例 | 测试项 | 方法 | 预期结果 |
+|---|---|---|---|---|
+| 1 | RadixTreeQueryTest.EmptyTreeHasNoMatch | 空树查询基线 | M1 | empty/size=0/命中 0 |
+| 2 | RadixTreeQueryTest.LongestPrefixMatchesWholeSequence | 整序列命中 | M1 | = 序列长度 |
+| 3 | RadixTreeQueryTest.LongestPrefixMatchesProperPrefixes | 真前缀命中（非 terminal） | M1 | = 前缀长度 |
+| 4 | RadixTreeQueryTest.LongestPrefixStopsAtDivergence | 分叉处停止 | M1 | 精确长度 |
+| 5 | RadixTreeQueryTest.LongestPrefixOfLongerQueryReturnsStoredPrefix | 查询长于序列 | M1 | = 存储前缀长度 |
+| 6 | RadixTreeQueryTest.LongestPrefixOnEmptyQueryIsZero | 空查询 | M5 | 0 |
+| 7 | RadixTreeQueryTest.LongestPrefixAfterSplit | 分裂后查询 | M1 | 三条路径长度正确 |
+| 8 | RadixTreeQueryTest.LongestPrefixWithDuplicateTokens | 重复 token 序列 | M1 | 正确长度 |
+| 9 | RadixTreeInsertTest.InsertSingleSequence | 插入单序列 | M1 | size=1 |
+| 10 | RadixTreeInsertTest.DuplicateInsertCountsOnce | 重复插入去重 | M4 | size=1 |
+| 11 | RadixTreeInsertTest.SizeCountsPrefixRelatedSequences | 前缀关系序列都计数 | M4 | size=3 |
+| 12 | RadixTreeInsertTest.SizeCountsEmptySequenceOnce | 空序列计一次 | M5 | size 正确 |
+| 13 | RadixTreeInsertTest.DivergentTailsSharePrefixNode | 尾部分叉 | M1 | 各命中正确 |
+| 14 | RadixTreeInsertTest.SplitOnShorterPrefixInsert | 后插短序列（连续分裂） | M1 | 五组查询正确 |
+| 15 | RadixTreeInsertTest.ExtendAfterSplit | 分裂后继续扩展 | M1 | 三组查询正确 |
+| 16 | RadixTreeInsertTest.MultipleRootBranches | 多根分支 | M1 | 互不干扰 |
+| 17 | RadixTreeInsertTest.InsertOrderDoesNotMatter | 插入顺序不变式 | M4 | 任意顺序查询一致 |
+| 18 | RadixTreeContractTest.ClearResetsTree | clear 后复用 | M7 | 全部归零且可再用 |
+| 19 | RadixTreeContractTest.MoveTransfersOwnership | 移动语义 | M7 | 目标接管；源清空后可复用 |
+| 20 | RadixTreeContractTest.LongestPrefixNeverExceedsInputLength | 结果范围契约 | M8/M9 | ≤ 查询长度 |
+
+### 4.8 forward 推理链路（forward_test.cc，20 项）
+
+测试策略：小配置 + F32 确定性权重构造玩具模型，验证组合结构/确定性/等价性
+（数学正确性由各算子测试保证，forward 测它们的组合）。
+语义契约：`forwardToken` 返回 `[vocab_size]` 有限 logits；`forwardBatch` 逐 token 顺序处理、
+返回**最后一个** token 的 logits、推进 `ctx.pos` 并记录 `token_history`（forwardToken 两者都不做）；
+异常：未加载 `std::runtime_error`，token/pos 越界 `std::out_of_range`，batch 空/长度不匹配 `std::runtime_error`。
+
+| # | 用例 | 测试项 | 方法 | 预期结果 |
+|---|---|---|---|---|
+| 1 | ForwardTokenTest.ProducesVocabLogits | 输出形状与有限性 | M8 | [vocab] 全有限 |
+| 2 | ForwardTokenTest.IsDeterministicAcrossFreshContexts | 确定性 | M9 | 逐位一致 |
+| 3 | ForwardTokenTest.ThrowsOnUnloadedModel | 未加载模型 | M3 | `std::runtime_error` |
+| 4 | ForwardTokenTest.ThrowsOnTokenOutOfRange | token 越界 | M3 | `std::out_of_range` |
+| 5 | ForwardTokenTest.ThrowsOnPositionOutOfRange | pos 越界 | M3 | `std::out_of_range` |
+| 6 | ForwardTokenTest.DifferentTokensProduceDifferentLogits | token 影响输出 | M4 | 不同 |
+| 7 | ForwardTokenTest.PositionChangesOutput | 位置影响输出 | M4 | 不同 |
+| 8 | ForwardTokenTest.WritesKvCache | KV cache 写入 | M7 | k/v 非零 |
+| 9 | ForwardTokenTest.DoesNotAdvancePosOrHistory | 状态职责（现状契约） | M7 | pos/history 不动 |
+| 10 | ForwardBatchTest.MatchesSequentialSingleTokenCalls | 批处理 ≡ 逐 token | M2 | 逐位一致 |
+| 11 | ForwardBatchTest.ReturnsLastTokenLogits | 只返回最后 logits（现状） | M1 | 与单步末位一致 |
+| 12 | ForwardBatchTest.FromTokensAssignsConsecutivePositions | 连续位置分配 | M1 | pos/history 正确 |
+| 13 | ForwardBatchTest.SingleBuildsOneTokenBatch | 单 token batch | M1 | 形状与状态正确 |
+| 14 | ForwardBatchTest.ThrowsOnEmptyBatch | 空 batch | M3 | `std::runtime_error` |
+| 15 | ForwardBatchTest.ThrowsOnSizeMismatch | tokens/positions 不一致 | M3 | `std::runtime_error` |
+| 16 | ForwardModelTest.SupportsGqaModel | GQA（kv_heads<heads） | M5 | 跑通、有限 |
+| 17 | ForwardModelTest.ZeroBiasMatchesNoBias | 零偏置 ≡ 无偏置 | M4 | 逐位一致 |
+| 18 | ForwardModelTest.ContextsAreIndependent | 上下文互不串扰 | M7 | 与单独跑一致 |
+| 19 | ForwardModelTest.LastPositionInCapacityWorks | 容量边界 pos=max-1 | M5 | 跑通 |
+| 20 | ForwardModelTest.OutputsStayFiniteAcrossLongSequence | 长序列数值稳定 | M5 | 全有限 |
+
 ## 5. 命名与组织规范
 
 - **测试文件**：`tests/<模块>_test.cc`，与被测实现文件一一对应（`normalize_test.cc` 覆盖 rmsNorm+softmax 两个同文件算子）。
 - **测试套件**：`<模块><类别>Test`，类别词固定为：
   `Construct`（构造）/ `Query`（查询）/ `Access`（访问）/ `Factory`（工厂）/
   `Value`（数值）/ `Oracle`（对照）/ `Shape`（形状）/ `Contract`（异常与副作用）/
-  `Mode`（分发与模式）/ `Greedy`（贪心语义）/ `TopK`（采样主路径）/ `Random`（随机契约）。
+  `Mode`（分发与模式）/ `Greedy`（贪心语义）/ `TopK`（采样主路径）/ `Random`（随机契约）/
+  `Insert`（结构插入）/ `Token`（单步推理）/ `Batch`（批推理）/ `Model`（模型级契约）。
 - **用例名**：PascalCase，动宾或性质描述（如 `ThrowsOnShapeMismatch`、`IsShiftInvariant`）。
 - **同名套件约定**：`OpsModeTest` 在 matmul/linear 两个二进制中各自成立（gtest 套件名在进程内唯一即可）。
 - **helper**：`makeXxx`（构造）、`referenceXxx`（oracle）、`expectXxx`（断言），放各文件匿名命名空间，不跨文件共享。
@@ -266,8 +329,19 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | D3 swiGlu 的 sigmoid 符号反（`exp(x)` 应为 `exp(-x)`） | `SwiGluTest` 全部 5 个值类用例 | `src/ops_impl/element_wise.cc:10` | `std::exp(-gate)` |
 | D4 sampleTopK 的 `max_logit` 只在替换分支更新、填充阶段漏记 → exp 溢出 inf/NaN → 退回任意 fallback | `SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap` | `src/sampler.cc:53,65` | 候选确定后取候选最大值作为减 max 基准 |
 
-> 状态更新（2026-12-03）：D1（rmsNormDispatch 签名）、D2（softmax `std::max` UB，
-> 已改为手写求 max 循环）、D3（swiGlu 符号）均已修复并回归通过；当前仅 D4 待修。
+> 状态更新（2026-12-08）：D1（rmsNormDispatch 签名）、D2（softmax `std::max` UB，
+> 已改为手写求 max 循环）、D3（swiGlu 符号）、D4（sampleTopK max_logit 溢出）均已修复
+> 并回归通过，全量 159 项绿。
+
+**代码审查遗留项（无红用例，待设计决策/文档化）**：
+
+- forward：CUDA 分支静默 `return {}`（应 throw "not implemented"）；`forwardToken` 与
+  `forwardBatch` 的 pos/历史维护职责不一致；"位置须从 0 递增填充"的前提未校验（空位
+  会被当零向量历史参与注意力）；`validateForwardInputs` 不校验 ctx/model 配套性与
+  权重尺寸、错误消息一律写 "ForwardToken"；`forwardBatch` 只返回末位 logits、positions
+  重复/回退未校验；`forwardLinear` 的 `name` 参数未使用（-Wunused-parameter）。
+- radix tree：移动后源对象 `terminal_count_` 残留（size 与实际不符）；`size()` 语义
+  （不同序列数）未文档化。
 
 备注：
 

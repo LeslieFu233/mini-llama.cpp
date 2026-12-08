@@ -1,18 +1,25 @@
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <string>
 
 #include "mllama/backend.h"
 #include "mllama/batch.h"
 #include "mllama/context.h"
 #include "mllama/forward.h"
+#include "mllama/gguf_loader.h"
 #include "mllama/model.h"
+#include "mllama/prompt_builder.h"
 #include "mllama/request_context.h"
+#include "mllama/sampler.h"
 #include "mllama/tensor.h"
+#include "mllama/terminal.h"
+#include "mllama/tokenizer.h"
 namespace mllama {
 namespace detail {
     void printGlobalUsage(const char* prog) {
@@ -309,6 +316,165 @@ void printRequestTrace(const RequestContext& request, std::ostream& out = std::c
 }
 
 // ---------------------------------------------------------------------------
+// GGUF 对话驱动：load model + tokenizer -> PromptBuilder -> prefill/decode -> 采样
+// 说明：本轮每轮对话都重建 MllamaContext（整段 prompt 重新 prefill），不做 KV 前缀复用。
+// ---------------------------------------------------------------------------
+struct GenParams {
+    int n_predict = 64;
+    float temperature = 0.7f;
+    int top_k = 40;
+    unsigned int seed = 0;
+    bool stream = true;
+};
+
+// 返回字符串里最后一个完整 UTF-8 字符的末尾字节下标（末尾不完整的多字节序列先不输出）
+size_t utf8CompleteLen(const std::string& s) {
+    size_t i = 0;
+    size_t last = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        if (c >= 0xF0) {
+            len = 4;
+        } else if (c >= 0xE0) {
+            len = 3;
+        } else if (c >= 0xC0) {
+            len = 2;
+        }
+        if (i + len > s.size()) {
+            break;  // 末尾多字节序列还没凑齐
+        }
+        i += len;
+        last = i;
+    }
+    return last;
+}
+
+// 对一段 prompt 跑 prefill + decode，边生成边打印，返回完整回复文本。
+std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const std::string& prompt,
+                          const GenParams& gp) {
+    std::vector<int> ids = tok.encode(prompt);
+    const int max_seq = model.config.max_seq_len;
+    if (static_cast<int>(ids.size()) >= max_seq) {
+        std::cerr << "\n[error] prompt too long: " << ids.size() << " tokens >= max_seq_len " << max_seq << "\n";
+        return "";
+    }
+
+    MllamaContext ctx(&model);
+    // prefill：一次算完所有 prompt token，返回最后一个位置的 logits
+    Tensor logits = forwardBatch(ctx, model, MiniBatch::fromTokens(ids, 0));
+    int pos = static_cast<int>(ids.size());  // forwardBatch 停在 P-1，decode 从 P 开始
+
+    MllamaSampler sampler(gp.seed);
+    std::vector<int> out;
+    std::string printed;
+
+    auto flush = [&](bool final) {
+        const std::string full = tok.decode(out);
+        const size_t safe = final ? full.size() : utf8CompleteLen(full);
+        if (safe > printed.size() && full.compare(0, printed.size(), printed) == 0) {
+            std::cout << full.substr(printed.size(), safe - printed.size());
+            std::cout.flush();
+            printed = full.substr(0, safe);
+        }
+    };
+
+    for (int step = 0; step < gp.n_predict && pos < max_seq; ++step) {
+        const int next = (gp.temperature > 0.0f && gp.top_k > 0)
+                             ? sampler.sampleTopK(logits, gp.temperature, gp.top_k)
+                             : MllamaSampler::sampleGreedy(logits);
+        if (next == tok.eosId()) {
+            break;
+        }
+        out.push_back(next);
+        if (gp.stream) {
+            flush(false);
+        }
+        ctx.pos = pos++;  // 契约：位置由调用方推进
+        logits = forwardToken(ctx, model, next);
+    }
+
+    if (gp.stream) {
+        flush(true);
+    } else {
+        std::cout << tok.decode(out);
+        std::cout.flush();
+    }
+    return tok.decode(out);
+}
+
+void printChatUsage(const char* prog) {
+    std::cout << "Usage: " << prog
+              << " [gguf_path] [-p prompt] [-n N] [--temperature T] [--top-k K] [--seed S] [--no-stream]\n"
+              << "  default gguf: models/qwen2/Qwen2-0.5B-Instruct-Q8_0.gguf\n"
+              << "  -p, --prompt <str>   one-shot prompt (omit for interactive REPL)\n"
+              << "  -n, --n-predict <n>  max tokens to generate (default 64)\n"
+              << "  --temperature <T>    sampling temperature (default 0.7; 0 = greedy)\n"
+              << "  --top-k <k>          top-k sampling (default 40; needs temperature > 0)\n"
+              << "  --seed <S>           RNG seed (default 0 = random)\n"
+              << "  --no-stream          print the whole reply at once\n"
+              << "  -h, --help\n";
+}
+
+int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot, const std::string& prompt_text) {
+    MllamaModel model = loadGgufModel(gguf_path);
+    if (!model.loaded) {
+        std::cerr << "failed to load model: " << model.load_error << "\n";
+        return 1;
+    }
+    auto tok = createGgufTokenizer(gguf_path);
+    if (!tok) {
+        std::cerr << "failed to load tokenizer from: " << gguf_path << "\n";
+        return 1;
+    }
+
+    PromptBuilder builder;
+    // 用内置 ChatML：比走迷你 Jinja 解析 GGUF 模板更稳（后者不支持 else/elif）
+    builder.setChatTemplate("qwen2");
+    ChatSession session;
+
+    if (oneshot) {
+        session.addMessage("user", prompt_text);
+        generateReply(model, *tok, builder.build(session.messages), gp);
+        std::cout << "\n";
+        return 0;
+    }
+
+    Terminal term;
+    term.printMessage("interactive chat. commands: /help /clear /quit");
+    while (true) {
+        term.printUserPrompt();
+        const std::string line = term.readLine();
+        if (line.empty()) {
+            if (std::cin.eof()) {
+                break;
+            }
+            continue;
+        }
+        if (line == "/quit" || line == "/exit") {
+            break;
+        }
+        if (line == "/help") {
+            term.printHelp();
+            continue;
+        }
+        if (line == "/clear") {
+            session.clear();
+            term.printMessage("history cleared");
+            continue;
+        }
+
+        session.addMessage("user", line);
+        const std::string prompt = builder.build(session.messages);
+        term.printAssistantPrefix();
+        const std::string reply = generateReply(model, *tok, prompt, gp);
+        term.newLine();
+        session.addMessage("assistant", reply);
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Help print
 // ---------------------------------------------------------------------------
 
@@ -316,13 +482,42 @@ void printRequestTrace(const RequestContext& request, std::ostream& out = std::c
 }  // namespace detail
 }  // namespace mllama
 
-// int main(int argc, char** argv) {
-//     if (argc < 2) {
-//         mllama::detail::printGlobalUsage(argv[0]);
-//         return 1;
-//     }
-//     std::string command = argv[1];
-//     if (command == "generate") {
-//         return mllama::detail::runGenerate(argc, argv);
-//     }
-// }
+int main(int argc, char** argv) {
+    using namespace mllama::detail;
+
+    std::string gguf_path = "models/qwen2/Qwen2-0.5B-Instruct-Q8_0.gguf";
+    bool gguf_set = false;
+    std::string prompt;
+    bool has_prompt = false;
+    GenParams gp;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            printChatUsage(argv[0]);
+            return 0;
+        } else if ((arg == "-p" || arg == "--prompt") && i + 1 < argc) {
+            prompt = argv[++i];
+            has_prompt = true;
+        } else if ((arg == "-n" || arg == "--n-predict") && i + 1 < argc) {
+            gp.n_predict = std::atoi(argv[++i]);
+        } else if (arg == "--temperature" && i + 1 < argc) {
+            gp.temperature = static_cast<float>(std::atof(argv[++i]));
+        } else if (arg == "--top-k" && i + 1 < argc) {
+            gp.top_k = std::atoi(argv[++i]);
+        } else if (arg == "--seed" && i + 1 < argc) {
+            gp.seed = static_cast<unsigned int>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (arg == "--no-stream") {
+            gp.stream = false;
+        } else if (!arg.empty() && arg[0] != '-' && !gguf_set) {
+            gguf_path = arg;
+            gguf_set = true;
+        } else {
+            std::cerr << "unknown or incomplete argument: " << arg << "\n";
+            printChatUsage(argv[0]);
+            return 1;
+        }
+    }
+
+    return runGgufChat(gguf_path, gp, has_prompt, prompt);
+}

@@ -3,7 +3,7 @@
 #include <cmath>
 
 #include "mllama/tensor.h"
-
+#include "mllama/quantized_tensor.h"
 namespace mllama {
 enum class OpsMode {
     kNaive,
@@ -22,7 +22,8 @@ Tensor matmulDispatch(const Tensor& a, const Tensor& b, OpsMode mode);
 // x: [batch, in_feature], w: [out_feature, in_feature], c: [batch, out_feature]
 Tensor linear(const Tensor& x, const Tensor& w);
 Tensor linearDispatch(const Tensor& x, const Tensor& w, OpsMode mode);
-
+// 量化张量的重载，目前的实现是原地展开成f32 tensor再计算
+Tensor linear(const Tensor& x, const QuantizedTensor& w);
 // reduce ops
 /**
  * rms_norm = x ⊙ w / sqrt(mean(x^2)+eps)

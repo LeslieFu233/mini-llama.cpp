@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.14)
 
-project(mini_llama LANGUAGES CXX)
+project(mini_llama LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,15 +10,20 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # 自动收集源码
 file(
-    GLOB ML_SOURCES CONFIGURE_DEPENDS 
+    GLOB ML_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ops_impl/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizers_impl/*.cc
 )
+# main.cc 含 main()，单独编成可执行文件，避免混进库里和测试的 gtest_main 冲突
+list(REMOVE_ITEM ML_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cc)
 
-add_library(mllama_core OBJECT ${ML_SOURCES})
+add_library(mllama_core OBJECT ${ML_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc/utf8proc.c
+)
 target_include_directories(mllama_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc>
 )
 
 foreach(lib_type STATIC SHARED)
@@ -34,6 +39,11 @@ foreach(lib_type STATIC SHARED)
 endforeach()
 
 add_library(mllama::mllama ALIAS mllama_SHARED)
+
+# 主可执行文件：GGUF 对话驱动
+add_executable(mini_llama src/main.cc)
+target_link_libraries(mini_llama PRIVATE mllama_core)
+target_compile_options(mini_llama PRIVATE -Wall -Wextra)
 
 # ---- 单元测试（gtest）
 enable_testing()
@@ -81,7 +91,18 @@ target_link_libraries(radix_tree_test PRIVATE mllama_core GTest::gtest GTest::gt
 target_compile_options(radix_tree_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(radix_tree_test)
 
+# 推理前向测试：tests/forward_test.cc
+add_executable(forward_test tests/forward_test.cc)
+target_link_libraries(forward_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(forward_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(forward_test)
+
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)
 target_link_libraries(bpe_tokenizer_demo PRIVATE mllama_core)
 target_compile_options(bpe_tokenizer_demo PRIVATE -Wall -Wextra)
+
+# 工具：GGUF 权重文件检查
+add_executable(inspect_gguf tools/inspect_gguf.cc)
+target_link_libraries(inspect_gguf PRIVATE mllama_core)
+target_compile_options(inspect_gguf PRIVATE -Wall -Wextra)

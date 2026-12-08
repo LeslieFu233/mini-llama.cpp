@@ -150,12 +150,19 @@ float Tensor::at4(int d0, int d1, int d2, int d3) const {
 }
 
 void Tensor::reshapeChecked(const std::vector<int>& new_shape, const char* caller) {
-    const size_t new_total = detail::checkedNumel(new_shape, caller);
-    if (new_total != data.size()) {
+    const size_t newTotal = detail::checkedNumel(new_shape, caller);
+    if (newTotal != data.size()) {
         throw std::runtime_error(std::string(caller) + ": cannot reshape tensor with " + std::to_string(data.size()) +
-                                 " elements into shape with " + std::to_string(new_total) + " elements");
+                                 " elements into shape with " + std::to_string(newTotal) + " elements");
     }
     this->shape = new_shape;
+}
+
+void Tensor::assertShape(const std::vector<int>& expected, const char* caller) const {
+    if (shape != expected) {
+        throw std::runtime_error(std::string(caller) + ": shape mismatch. expected " + detail::shapeToString(expected) +
+                                 ", got " + detail::shapeToString(shape));
+    }
 }
 
 // Create a 1D tensor

@@ -1,86 +1,15 @@
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
-#include <limits>
-#include <regex>
 #include <string>
-#include <string_view>
 #include <vector>
 
+#include "bpe_common.h"
 #include "mllama/tokenizer.h"
 
 namespace mllama {
 
-namespace {
-
-// 把 byte-level 映射串还原成原始 UTF-8 字节：即 bm::makeByte2Unicode 的逆。
-// 映射字符 = 1~2 字节 UTF-8 码点；可打印字节映射到自身，缺口字节映射到 U+0100 起。
-std::string mappedToBytes(const std::string& mapped) {
-    std::string out;
-    out.reserve(mapped.size());
-    for (std::size_t i = 0; i < mapped.size();) {
-        const unsigned char lead = static_cast<unsigned char>(mapped[i]);
-        std::size_t len = 1;
-        if (lead >= 0xF0) {
-            len = 4;
-        } else if (lead >= 0xE0) {
-            len = 3;
-        } else if (lead >= 0xC0) {
-            len = 2;
-        }
-        if (i + len > mapped.size()) {
-            len = mapped.size() - i;
-        }
-
-        uint32_t cp = 0;
-        if (len == 1) {
-            cp = lead;
-        } else if (len == 2) {
-            cp = ((lead & 0x1Fu) << 6) | (static_cast<unsigned char>(mapped[i + 1]) & 0x3Fu);
-        } else {
-            out.append(mapped, i, len);  // 映射字符只可能是 1~2 字节，其它原样保留
-            i += len;
-            continue;
-        }
-
-        if (bm::isPrintableByte(cp)) {            // 可打印字节：映射到自身
-            out.push_back(static_cast<char>(cp));
-        } else if (cp >= 0x100 && cp <= 0x143) {  // 缺口字节：从 U+0100 起按顺序还原
-            const uint32_t n = cp - 0x100;        // 0..67
-            if (n < 0x21) {                       // 0x00..0x20
-                out.push_back(static_cast<char>(n));
-            } else if (n < 0x21 + 0x22) {         // 0x7F..0xA0
-                out.push_back(static_cast<char>(0x7F + (n - 0x21)));
-            } else {                              // 0xAD
-                out.push_back(static_cast<char>(0xAD));
-            }
-        } else {
-            out.append(mapped, i, len);  // 非法码点：原样保留
-        }
-        i += len;
-    }
-    return out;
-}
-
-}  // namespace
-
-
 std::vector<std::string> BpeTokenizer::preTokenize(const std::string& text) const {
-    // GPT-2 官方分支的纯 ASCII 版本
-    // 用自定义分隔符 re，避免内容结尾的 ')' 和默认结束符 ')"' 冲突而被吃掉。
-    static const std::regex pat(
-        R"re('(?:[sS]|[tT]|[rR][eE]|[vV][eE]|[mM]|[lL][lL]|[dD])| ?[a-zA-Z]+| ?[0-9]+| ?[^\s a-zA-Z0-9]+|\s+(?!\S)|\s+)re");
-
-    std::vector<std::string> result;
-    result.reserve(text.size() / 4 + 1);
-
-    auto begin = std::sregex_iterator(text.begin(), text.end(), pat);
-    auto end = std::sregex_iterator();
-    for (auto it = begin; it != end; ++it) {
-        result.push_back(it->str());
-    }
-
-    return result;
+    return bpe_internal::preTokenizeUtf8(text, bpe_internal::PreType::kGpt2);
 }
 
 void BpeTokenizer::load(const std::string& tokenizer_path) {
@@ -203,7 +132,7 @@ std::vector<int> BpeTokenizer::encode(const std::string& text) const {
 
 std::string BpeTokenizer::decodeToken(int token) const {
     if (token >= 0 && token < static_cast<int>(id_to_token_.size())) {
-        return mappedToBytes(id_to_token_[token]);
+        return bpe_internal::mappedToBytes(id_to_token_[token]);
     }
     return "";
 }
@@ -215,6 +144,6 @@ std::string BpeTokenizer::decode(const std::vector<int>& tokens) const {
             mapped += id_to_token_[token];
         }
     }
-    return mappedToBytes(mapped);
+    return bpe_internal::mappedToBytes(mapped);
 }
 }  // namespace mllama

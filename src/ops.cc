@@ -1,4 +1,5 @@
 #include "mllama/ops.h"
+#include "mllama/quant.h"
 namespace mllama {
 
 OpsMode defaultOpsMode()
@@ -10,6 +11,16 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
 }
 Tensor linear(const Tensor& x, const Tensor& w) {
     return linearDispatch(x, w, defaultOpsMode());
+}
+Tensor linear(const Tensor& x, const QuantizedTensor& w) {
+    switch(w.type){
+        case QuantType::kF32:
+            return linearDispatch(x, toTensor(w), defaultOpsMode());
+        case QuantType::kQ80:
+            return linearDispatch(x, dequantizeFromQ80(w.q8_0_data,w.shape), defaultOpsMode());
+        default:
+            throw std::runtime_error("No supported quantized tensor.");
+        }
 }
 Tensor rmsNorm(const Tensor& x, const Tensor& w, float eps) {
     return rmsNormDispatch(x, w, eps, defaultOpsMode());

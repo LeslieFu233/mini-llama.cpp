@@ -1,23 +1,23 @@
-#pragma once 
+#pragma once
 #include <string>
 #include <vector>
 
 #include "mllama/chat.h"
-namespace mllama{
+namespace mllama {
 class PromptBuilder {
- public:
-  PromptBuilder() = default;
+public:
+    PromptBuilder() = default;
 
-  // Set a chat template. If empty, uses plain text mode.
-  void setChatTemplate(const std::string& template_str);
+    // Set a chat template. If empty, uses plain text mode.
+    void setChatTemplate(const std::string& template_str);
 
-  // Build prompt from messages.
-  std::string build(const std::vector<ChatMessage>& messages) const;
+    // Build prompt from messages.
+    std::string build(const std::vector<ChatMessage>& messages) const;
 
- private:
-  std::string chat_template_;
+private:
+    std::string chat_template_;
 
-  std::string buildPlain(const std::vector<ChatMessage>& messages) const;
-  std::string buildQwen2(const std::vector<ChatMessage>& messages) const;
+    std::string buildPlain(const std::vector<ChatMessage>& messages) const;
+    std::string buildQwen2(const std::vector<ChatMessage>& messages) const;
 };
-}
+}  // namespace mllama

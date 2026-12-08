@@ -288,6 +288,8 @@ bool readValueAsString(std::ifstream& f, uint32_t type, std::string& out) {
             if (!readLe(f, v)) {
                 return false;
             }
+            // 用最高有效位数，保证 value_str 回读时无损
+            oss.precision(9);
             oss << v;
             break;
         }
@@ -326,6 +328,7 @@ bool readValueAsString(std::ifstream& f, uint32_t type, std::string& out) {
             if (!readLe(f, v)) {
                 return false;
             }
+            oss.precision(17);
             oss << v;
             break;
         }
@@ -447,6 +450,7 @@ bool GgufReader::load(const std::string& path) {
     }
 
     // 存储Tensor的元信息: name, shape, type, data_offset
+    // 注意shape的低位为最内测向量
     tensors.reserve(n_tensors);
     for (uint64_t i = 0; i < n_tensors; ++i) {
         GgufTensorInfo info;
@@ -549,6 +553,48 @@ bool GgufReader::load(const std::string& path) {
     return true;
 }
 
+bool ggufTensorDataSize(const GgufTensorInfo& info, uint64_t& out_size) {
+  return detail::tensorDataSize(info, out_size);
+}
+std::vector<uint8_t> readGgufTensorRaw(const std::string& path, const GgufTensorInfo& info, uint64_t data_offset) {
+    std::vector<uint8_t> result;
+
+    uint64_t tensor_size = 0;
+    if (!detail::tensorDataSize(info, tensor_size)) {
+        return result;
+    }
+    if (tensor_size == 0) {
+        return result;
+    }
+
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) {
+        return result;
+    }
+
+    uint64_t tensor_start = 0;
+    if (!detail::addChecked(data_offset, info.offset, tensor_start)) {
+        return result;
+    }
+
+    if (tensor_start > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+        return result;
+    }
+
+    f.seekg(static_cast<std::streamoff>(tensor_start), std::ios::beg);
+    if (!f.good()) {
+        return result;
+    }
+
+    result.resize(tensor_size);
+    f.read(reinterpret_cast<char*>(result.data()), static_cast<std::streamsize>(tensor_size));
+    if (static_cast<uint64_t>(f.gcount()) != tensor_size) {
+        result.clear();
+        return result;
+    }
+
+    return result;
+}
 // ---------------------------------------------------------------------------
 // Typed metadata reading
 // ---------------------------------------------------------------------------
@@ -774,6 +820,43 @@ bool ggufGetMetadataIntArray(const std::string& path, const std::string& key, st
         out.push_back(v);
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// InspectGguf
+// ---------------------------------------------------------------------------
+void inspectGguf(const GgufReader& reader) {
+    std::cout << "=== GGUF Info ===" << std::endl;
+    std::cout << "  version:    " << reader.version << std::endl;
+    std::cout << "  n_tensors:  " << reader.n_tensors << std::endl;
+    std::cout << "  n_metadata: " << reader.n_metadata << std::endl;
+    std::cout << "  data_offset: " << reader.data_offset << std::endl;
+
+    if (!reader.metadata.empty()) {
+        std::cout << std::endl;
+        std::cout << "=== Metadata ===" << std::endl;
+        for (const auto& kv : reader.metadata) {
+            std::cout << "  " << kv.key << " (" << ggufValueTypeName(kv.type) << "): " << kv.value_str << std::endl;
+        }
+    }
+
+    if (!reader.tensors.empty()) {
+        std::cout << std::endl;
+        std::cout << "=== Tensors ===" << std::endl;
+        for (const auto& t : reader.tensors) {
+            std::cout << "  " << t.name << std::endl;
+            std::cout << "    shape:  [";
+            for (size_t i = 0; i < t.shape.size(); ++i) {
+                if (i > 0) {
+                    std::cout << ", ";
+                }
+                std::cout << t.shape[i];
+            }
+            std::cout << "]" << std::endl;
+            std::cout << "    dtype:  " << ggmlTypeName(t.type) << " (" << t.type << ")" << std::endl;
+            std::cout << "    offset: " << t.offset << std::endl;
+        }
+    }
 }
 
 }  // namespace mllama
