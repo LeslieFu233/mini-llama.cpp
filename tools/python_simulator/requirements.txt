@@ -1,0 +1,15 @@
+# python_simulator 依赖（需要 Python >= 3.10）
+#
+# 用 venv 安装（本机 ~/.local 是只读的，不能 pip --user）：
+#   python3 -m venv tools/python_simulator/.venv
+#   tools/python_simulator/.venv/bin/pip install -r tools/python_simulator/requirements.txt
+
+# GGUF 文件读取（元数据 + 张量表 + mmap 张量数据）+ Q8_0/Q4_0/Q4_1/F16/F32
+# 反量化，作为 C++ 侧 gguf.cc / quant.cc 的 golden reference
+gguf==0.19.0
+
+# 张量计算（gguf 的依赖，也是模拟器前向计算的底座）
+numpy>=1.26
+
+# 可选：模拟器自身的单元测试
+pytest>=7.0

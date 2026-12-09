@@ -1,8 +1,10 @@
 #include "mllama/quant.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+
 #include "mllama/quantized_tensor.h"
 
 namespace fp16 {}  // namespace fp16
@@ -80,9 +82,11 @@ uint16_t floatToHalf(float f) {
         return static_cast<uint16_t>(sign | m);
     }
 
-    // 规格化数：尾数 23→10 位，舍入到最近偶数
+    // 规格化数：尾数 23→10 位，舍入到最近、一半时向偶数
+    // rem 是被丢弃的低 13 位：bit12(0x1000) 是舍入位，低 12 位是粘性位
     uint32_t m = man >> 13;
-    if ((man & 0x6000) == 0x6000 || ((man & 0x2000) && (man & 0x1FFF) > 0x1000)) {
+    const uint32_t rem = man & 0x1FFF;
+    if (rem > 0x1000 || (rem == 0x1000 && (m & 1u) == 1u)) {
         ++m;
         if (m == 0x400) {  // 尾数进位溢出
             m = 0;
@@ -125,26 +129,25 @@ std::vector<BlockQ80> quantizeToQ80(const Tensor& src) {
                 block.d = detail::floatToHalf(block_d);
                 float stored_d = detail::halfToFloat(block.d);
                 float id = stored_d == 0.0f ? 0.0f : 1.0f / stored_d;
-                for(int i=0;i<block_len;i++)
-                {
-                    float q = src.data[base+i];
-                    int iq = static_cast<int>(q/id);
-                    iq = std::max(-127,iq);
-                    iq = std::min(127,iq);
+                for (int i = 0; i < block_len; i++) {
+                    float q = src.data[base + i];
+                    int iq = static_cast<int>(std::round(q * id));
+                    iq = std::max(-127, iq);
+                    iq = std::min(127, iq);
                     block.qs[i] = static_cast<int8_t>(iq);
                 }
             }
             // 如果都是0.0f，不用动
             // 填充剩下的位置
-            for(int i = block_len; i < kQ80BlockSize; ++i)
-            {
+            for (int i = block_len; i < kQ80BlockSize; ++i) {
                 block.qs[i] = 0;
             }
             blocks.push_back(block);
         }
     }
+    return blocks;
 }
-void getBlockSizeFromQ80(const QuantizedTensor& q, int& row_size, int& n_rows, int& row_blocks){
+void getBlockSizeFromQ80(const QuantizedTensor& q, int& row_size, int& n_rows, int& row_blocks) {
     size_t total = detail::checkedNumel(q.shape, "DequantizeFromQ80");
 
     // row_size是gguf shape的最内维

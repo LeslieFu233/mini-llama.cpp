@@ -7,7 +7,7 @@
 |---|---|
 | 测试框架 | GoogleTest（`libgtest-dev`），驱动方式 `ctest` |
 | 语言标准 | C++17 |
-| 用例总数 | **159**（8 个测试可执行文件） |
+| 用例总数 | **182**（9 个测试可执行文件） |
 | 被测代码 | `include/mllama/`、`src/`（测试代码不修改被测代码） |
 
 ## 1. 被测对象与测试文件映射
@@ -22,6 +22,7 @@
 | `tests/radix_tree_test.cc` | `radix_tree_test` | `RadixTree` insert/longestPrefix/clear | `include/mllama/radix_tree.h`、`src/radix_tree.cc` | 20 |
 | `tests/sampler_test.cc` | `sampler_test` | `MllamaSampler`、`sampleGreedy`、`sampleTopK` | `include/mllama/sampler.h`、`src/sampler.cc` | 22 |
 | `tests/forward_test.cc` | `forward_test` | `forwardToken`、`forwardBatch` 推理链路 | `include/mllama/forward.h`、`src/forward.cc` | 20 |
+| `tests/quant_test.cc` | `quant_test` | Q8_0 量化/反量化、fp16 标度转换 | `include/mllama/quant.h`、`src/quant.cc` | 23 |
 
 ## 2. 测试环境与运行方法
 
@@ -306,6 +307,38 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | 19 | ForwardModelTest.LastPositionInCapacityWorks | 容量边界 pos=max-1 | M5 | 跑通 |
 | 20 | ForwardModelTest.OutputsStayFiniteAcrossLongSequence | 长序列数值稳定 | M5 | 全有限 |
 
+### 4.9 Q8_0 量化（quant_test.cc，23 项）
+
+语义契约：`q = round(x/d)`，`d = max|x|/127`，反量化 `y = d*q`，块长 32、块不跨行、
+尾块补 0 码；逐元素 `|y-x| <= stored_d/2`（量化与反量化共用 fp16 存取后的同一个
+stored_d）。重点三轴：转换正确性、尺寸边界、计算精度。
+
+| # | 用例 | 测试项 | 方法 | 预期结果 |
+|---|---|---|---|---|
+| 1 | QuantHalfTest.HalfRoundTripIsBitExact | fp16 全 65536 位模式往返 | M2 | 逐位还原（NaN 载荷除外） |
+| 2 | QuantHalfTest.HalfKnownValues | 已知值锚点 | M1 | 2^-14/2^-24/65504 等精确 |
+| 3 | QuantHalfTest.HalfPreservesSpecials | ±0/±inf/NaN | M5 | 保号、NaN 仍为 NaN |
+| 4 | QuantHalfTest.FloatToHalfSaturatesToInfinity | 上溢饱和 | M5 | 1e30→inf；65504 不得变 inf |
+| 5 | QuantHalfTest.FloatToHalfUnderflowToZero | 下溢归零 | M5 | 1e-9→±0 |
+| 6 | QuantRoundTripTest.RoundTripErrorWithinHalfStep | 逐元素误差界 d/2 | M2 | 256 元素全满足 |
+| 7 | QuantRoundTripTest.QuantizationHasNoSystematicBias | 无系统性偏置 | M4 | 正数据均值误差≈0 |
+| 8 | QuantRoundTripTest.MaxAbsElementMapsToFullScale | 峰值映射满量程 | M1 | ±max→±127 |
+| 9 | QuantRoundTripTest.ExactlyRepresentableValuesRoundTripExactly | 精确可表示值无损 | M1 | 逐位还原 |
+| 10 | QuantRoundTripTest.NegativeValuesQuantizeSymmetrically | 负值对称性 | M4 | q(-x)=-q(x) |
+| 11 | QuantRoundTripTest.ZeroBlockStaysZero | 全零块 | M5 | d=0、码全 0、往返 0 |
+| 12 | QuantSizeTest.EmptyTensorRoundTrips | 空张量往返闭合 | M5 | 0 块且反量化回空 |
+| 13 | QuantSizeTest.SingleElementUsesOneBlock | 1 元素 | M5 | 1 块 |
+| 14 | QuantSizeTest.ExactlyOneBlockOf32 | 整块 32 | M5 | 1 块 |
+| 15 | QuantSizeTest.PartialBlocksPadWithZeroCodes | 33 元素尾块填充 | M5 | 2 块、尾 31 位为 0 码 |
+| 16 | QuantSizeTest.HundredElementsUseFourBlocks | 100 元素 | M5 | 4 块 |
+| 17 | QuantSizeTest.MultiDimRowsNeverShareBlocks | 多维分行（{2,3,33}） | M5 | 12 块、行边界不串 |
+| 18 | QuantSizeTest.GetBlockSizeMatchesLayout | 布局参数 | M1 | 33/6/2 |
+| 19 | QuantSizeTest.BlockCountMismatchThrows | 块数校验 | M3 | `std::runtime_error` |
+| 20 | QuantSizeTest.InvalidShapeThrows | 非法 shape 校验 | M3 | `std::runtime_error` |
+| 21 | QuantEdgeTest.TinyValuesZeroScaleProducesZeroCodes | d 下溢为 0 的退化块 | M5 | 码全 0、无 UB |
+| 22 | QuantEdgeTest.SubnormalScaleBlockStillWorks | d 为 fp16 非正规数 | M5 | 正常量化且保持 d/2 界 |
+| 23 | QuantEdgeTest.HugeValuesFailExplicitlyOrStayBounded | d 超出 fp16 范围 | M5 | 显式报错或误差有界 |
+
 ## 5. 命名与组织规范
 
 - **测试文件**：`tests/<模块>_test.cc`，与被测实现文件一一对应（`normalize_test.cc` 覆盖 rmsNorm+softmax 两个同文件算子）。
@@ -313,7 +346,8 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
   `Construct`（构造）/ `Query`（查询）/ `Access`（访问）/ `Factory`（工厂）/
   `Value`（数值）/ `Oracle`（对照）/ `Shape`（形状）/ `Contract`（异常与副作用）/
   `Mode`（分发与模式）/ `Greedy`（贪心语义）/ `TopK`（采样主路径）/ `Random`（随机契约）/
-  `Insert`（结构插入）/ `Token`（单步推理）/ `Batch`（批推理）/ `Model`（模型级契约）。
+  `Insert`（结构插入）/ `Token`（单步推理）/ `Batch`（批推理）/ `Model`（模型级契约）/
+  `Half`（浮点转换）/ `RoundTrip`（量化往返精度）/ `Size`（尺寸布局）/ `Edge`（退化与超范围）。
 - **用例名**：PascalCase，动宾或性质描述（如 `ThrowsOnShapeMismatch`、`IsShiftInvariant`）。
 - **同名套件约定**：`OpsModeTest` 在 matmul/linear 两个二进制中各自成立（gtest 套件名在进程内唯一即可）。
 - **helper**：`makeXxx`（构造）、`referenceXxx`（oracle）、`expectXxx`（断言），放各文件匿名命名空间，不跨文件共享。
@@ -328,10 +362,18 @@ ctest --test-dir build -R 'SoftmaxTest' --output-on-failure    # 按套件名
 | D2 softmax 用 `*std::max(begin,end)` 解引用 end()（UB，读到垃圾最大值） | `SoftmaxTest.IsNumericallyStableForLargeValues`、`SoftmaxTest.IsShiftInvariant`、`SoftmaxModeTest.AllModesProduceSameResult` | `src/ops_impl/normalize_impl.cc:28` | `std::max` → `std::max_element` |
 | D3 swiGlu 的 sigmoid 符号反（`exp(x)` 应为 `exp(-x)`） | `SwiGluTest` 全部 5 个值类用例 | `src/ops_impl/element_wise.cc:10` | `std::exp(-gate)` |
 | D4 sampleTopK 的 `max_logit` 只在替换分支更新、填充阶段漏记 → exp 溢出 inf/NaN → 退回任意 fallback | `SamplerRandomTest.TopKSamplingSurvivesLargeLogitGap` | `src/sampler.cc:53,65` | 候选确定后取候选最大值作为减 max 基准 |
+| D5 量化公式写反：`id = 1/stored_d` 后又做 `q/id`（等于乘 d），应为 `q*id` → 典型数据全部量化成 0 | `QuantRoundTripTest` 值类 5 项、`QuantSizeTest` 往返 3 项、`QuantEdgeTest` 3 项 | `src/quant.cc:131` | 改 `q * id`，并用 `round` 而非向零截断 |
+| D6 `quantizeToQ80` 缺 `return blocks;` → UB（`-Wreturn-type` 警告 + UBSan 运行时实锤） | quant 全部用例（返回垃圾/崩溃） | `src/quant.cc:146` | 函数末尾补 `return blocks;` |
+| D7 `floatToHalf` 舍入条件错：`(man & 0x6000) == 0x6000` 与舍入余数无关，精确值被多加 1 ULP（65504→inf） | `QuantHalfTest.HalfRoundTripIsBitExact`、`FloatToHalfSaturatesToInfinity` | `src/quant.cc:85` | ✅ 已修复（2026-12-09）：判据改为按 13 位余数 `rem > 0x1000 \|\| (rem == 0x1000 && m&1)` |
+| D8 退化标度无防护：d 在 fp16 下溢为 0 时 `q/id` 除零（UB），上溢为 inf 时静默出垃圾；空张量量化/反量化往返不闭合 | `QuantEdgeTest.TinyValues/HugeValues`、`QuantSizeTest.EmptyTensorRoundTrips` | `src/quant.cc:123-135`、`checkedNumel` 空 shape 语义 | 零标度块码置 0；d 超出 fp16 范围显式报错；空 shape 往返闭合 |
 
 > 状态更新（2026-12-08）：D1（rmsNormDispatch 签名）、D2（softmax `std::max` UB，
 > 已改为手写求 max 循环）、D3（swiGlu 符号）、D4（sampleTopK max_logit 溢出）均已修复
 > 并回归通过，全量 159 项绿。
+>
+> 状态更新（2026-12-09）：新发现 D5~D8（Q8_0 量化）。D5/D6 已修复，D7 已修复
+> （测试代理修复）；当前剩 D4（截断取整，5 红）与 D8（边界防护，2 红）、
+> 及空张量往返（1 红），共 8 红待修。
 
 **代码审查遗留项（无红用例，待设计决策/文档化）**：
 

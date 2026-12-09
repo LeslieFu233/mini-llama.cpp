@@ -97,6 +97,12 @@ target_link_libraries(forward_test PRIVATE mllama_core GTest::gtest GTest::gtest
 target_compile_options(forward_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(forward_test)
 
+# Q8_0 量化测试：tests/quant_test.cc
+add_executable(quant_test tests/quant_test.cc)
+target_link_libraries(quant_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(quant_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(quant_test)
+
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)
 target_link_libraries(bpe_tokenizer_demo PRIVATE mllama_core)

@@ -1,6 +1,6 @@
 #include <stdexcept>
 
-#include "mllama/ops.h"
+#include "ops_impl.h"
 
 namespace mllama {
 

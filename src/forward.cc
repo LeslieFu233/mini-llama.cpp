@@ -33,6 +33,7 @@ Tensor forwardRmsNorm(const MllamaModel& model, const Tensor& x, const Tensor& w
     // TODO(LeslieFu): 实现cuda逻辑
     return {};
 }
+
 Tensor forwardLinear(const MllamaModel& model, const std::string& name, const Tensor& x,
                      const QuantizedTensor& weight) {
     if (!model.cuda_weights) {
@@ -41,6 +42,7 @@ Tensor forwardLinear(const MllamaModel& model, const std::string& name, const Te
     // TODO(LeslieFu): 实现cuda逻辑
     return {};
 }
+
 Tensor addOptionalBias(const Tensor& x, const Tensor& bias, const char* caller) {
     // 如果bias为空，直通x，这个偏置本来就是可选项
     if (bias.data.empty()) {
@@ -56,6 +58,7 @@ Tensor addOptionalBias(const Tensor& x, const Tensor& bias, const char* caller) 
     }
     return y;
 }
+
 void forwardQkvProjection(const MllamaModel& model, const std::string& layer_prefix, const Tensor& h,
                           const LayerWeights& lw, Tensor& q_flat, Tensor& k_flat, Tensor& v_flat) {
     const std::string q_name = layer_prefix + "wq";
@@ -65,6 +68,7 @@ void forwardQkvProjection(const MllamaModel& model, const std::string& layer_pre
     k_flat = addOptionalBias(forwardLinear(model, k_name, h, lw.wk), lw.bk, "forward_layer k");
     v_flat = addOptionalBias(forwardLinear(model, v_name, h, lw.wv), lw.bv, "forward_layer v");
 }
+
 void forwardRope(const MllamaModel& model, Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type) {
     if (!model.cuda_weights) {
         rope(q, k, pos, theta, rope_type);
@@ -73,6 +77,7 @@ void forwardRope(const MllamaModel& model, Tensor& q, Tensor& k, int pos, float 
     // TODO(LeslieFu): 实现cuda逻辑
     return;
 }
+
 Tensor forwardSoftmax(const MllamaModel& model, const Tensor& x) {
     if (!model.cuda_weights) {
         return softmax(x);
@@ -80,6 +85,7 @@ Tensor forwardSoftmax(const MllamaModel& model, const Tensor& x) {
     // TODO(LeslieFu): 实现cuda逻辑
     return {};
 }
+
 Tensor forwardAttention(const MllamaModel& model, const Tensor& q, const Tensor& k, const Tensor& v, int pos, int layer,
                         KvCache& kv_cache, int n_heads, int n_kv_heads, int head_dim) {
     // 此处已经写入了当前位置的k，v到cache
@@ -122,6 +128,7 @@ Tensor forwardAttention(const MllamaModel& model, const Tensor& q, const Tensor&
     }
     return attn_out;
 }
+
 Tensor forwardSwiGlu(const MllamaModel& model, const Tensor& gate, const Tensor& up) {
     if (!model.cuda_weights) {
         return swiGlu(gate, up);
@@ -129,6 +136,7 @@ Tensor forwardSwiGlu(const MllamaModel& model, const Tensor& gate, const Tensor&
     // TODO(LeslieFu): 实现cuda逻辑
     return {};
 }
+
 Tensor forwardFFN(const MllamaModel& model, const std::string& layer_prefix, const Tensor& h, const LayerWeights& lw) {
     if (!model.cuda_weights) {
         Tensor gate = forwardLinear(model, layer_prefix + "w_gate", h, lw.w_gate);
@@ -139,6 +147,7 @@ Tensor forwardFFN(const MllamaModel& model, const std::string& layer_prefix, con
     // TODO(LeslieFu): 实现cuda逻辑
     return {};
 }
+
 Tensor forwardLayer(MllamaContext& ctx, const MllamaModel& model, const Tensor& x, int layer, const LayerWeights& lw,
                     const ModelConfig& c) {
     int dim = c.dim;

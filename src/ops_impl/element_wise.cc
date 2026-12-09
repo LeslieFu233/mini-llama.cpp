@@ -1,6 +1,6 @@
 #include <stdexcept>
 
-#include "mllama/ops.h"
+#include "ops_impl.h"
 
 namespace mllama {
 namespace detail {
@@ -13,10 +13,18 @@ Tensor swiGlu(const Tensor& gate, const Tensor& up) {
     return swi_glu;
 }
 
-void add(Tensor &dst, const Tensor &src){
+void addNaive(Tensor &dst, const Tensor &src){
     for (size_t i = 0; i < dst.data.size(); i++) {        
         dst.data[i] += src.data[i];
     }
+}
+
+void addThreaded(Tensor &dst, const Tensor &src){
+    parallelFor(static_cast<int>(src.totalShapeNum()), [&](int begin, int end){
+        for (int i = begin; i < end; i++) {        
+            dst.data[i] += src.data[i];
+        }
+    });
 }
 
 }  // namespace detail
@@ -34,6 +42,6 @@ void addDispatch(Tensor &dst, const Tensor &src, OpsMode mode)
         throw std::runtime_error("add's dst and src mat must be the same size.");
     }
     // TODO: 这里先实现naive版本的
-    return detail::add(dst, src);
+    return detail::addThreaded(dst, src);
 }
 }  // namespace mllama

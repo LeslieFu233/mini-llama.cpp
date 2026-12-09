@@ -6,3 +6,5 @@ __pycache__/
 *.dSYM/
 .claude/settings.local.json
 *.gguf
+.venv/
+.vscode/

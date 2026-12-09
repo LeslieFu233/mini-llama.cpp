@@ -1,10 +1,9 @@
-#include "mllama/ops.h"
-#include "mllama/quant.h"
+#include "ops_impl.h"
+
 namespace mllama {
 
-OpsMode defaultOpsMode()
-{
-  return OpsMode::kNaive;
+OpsMode defaultOpsMode() {
+    return OpsMode::kThreaded;
 };
 Tensor matmul(const Tensor& a, const Tensor& b) {
     return matmulDispatch(a, b, defaultOpsMode());
@@ -13,14 +12,14 @@ Tensor linear(const Tensor& x, const Tensor& w) {
     return linearDispatch(x, w, defaultOpsMode());
 }
 Tensor linear(const Tensor& x, const QuantizedTensor& w) {
-    switch(w.type){
+    switch (w.type) {
         case QuantType::kF32:
             return linearDispatch(x, toTensor(w), defaultOpsMode());
         case QuantType::kQ80:
             return linearQ80Dispatch(x, w, defaultOpsMode());
         default:
             throw std::runtime_error("No supported quantized tensor.");
-        }
+    }
 }
 Tensor rmsNorm(const Tensor& x, const Tensor& w, float eps) {
     return rmsNormDispatch(x, w, eps, defaultOpsMode());
@@ -35,10 +34,10 @@ int argMax(const Tensor& x) {
 Tensor swiGlu(const Tensor& gate, const Tensor& up) {
     return swiGluDispatch(gate, up, defaultOpsMode());
 }
-void add(Tensor &dst, const Tensor &src) {
+void add(Tensor& dst, const Tensor& src) {
     return addDispatch(dst, src, defaultOpsMode());
 }
-void rope(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type){
+void rope(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type) {
     return ropeDispatch(q, k, pos, theta, rope_type, defaultOpsMode());
 }
 }  // namespace mllama
