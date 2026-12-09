@@ -108,23 +108,38 @@ std::vector<BlockQ80> quantizeToQ80(const Tensor& src) {
     blocks.reserve(total_blocks);
     for (int row = 0; row < n_rows; row++) {
         int row_offset = row * row_size;
-        for (int rb = 0; rb < row_size; rb++) {
+        for (int rb = 0; rb < row_blocks; rb++) {
             int base = row_offset + rb * kQ80BlockSize;
             int block_end = std::min(base + kQ80BlockSize, row_offset + row_size);
             int block_len = block_end - base;
             float max_abs = 0.0f;
-            for(int k = base;k<block_end;k++)
-            {
+            for (int k = base; k < block_end; k++) {
                 float abs_val = std::abs(src.data[k]);
                 max_abs = std::max(max_abs, abs_val);
             }
             BlockQ80 block;
             std::memset(&block, 0, sizeof(block));
-            if(max_abs>0.0f)
-            {}else{
-
+            if (max_abs > 0.0f) {
+                float block_d = max_abs / 127.0f;
+                block.d = detail::floatToHalf(block_d);
+                float stored_d = detail::halfToFloat(block.d);
+                float id = stored_d == 0.0f ? 0.0f : 1.0f / stored_d;
+                for(int i=0;i<block_len;i++)
+                {
+                    float q = src.data[base+i];
+                    int iq = static_cast<int>(q/id);
+                    iq = std::max(-127,iq);
+                    iq = std::min(127,iq);
+                    block.qs[i] = static_cast<int8_t>(iq);
+                }
             }
-            // 此处是平凡类型，没指针，不需要move
+            // 如果都是0.0f，不用动
+            // 填充剩下的位置
+            for(int i = block_len; i < kQ80BlockSize; ++i)
+            {
+                block.qs[i] = 0;
+            }
+            blocks.push_back(block);
         }
     }
 }
