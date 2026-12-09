@@ -11,15 +11,19 @@ Changelog
 - 学习Q8_0量化格式，完成量化和反量化逻辑，实现从gguf文件中导入Q8_0数据
 - 记录benchmark：prefill,decode耗时以及两个阶段生成token的速度
 - 利用目前已完成的 gguf_load -> tokenizer -> forward -> decode 链路实现了简单的对话程序，计算的逻辑均是单线程，量化数据统一转成f32计算的，加载的是Qwen2-0.5B-Instruct-Q8_0.gguf，速度较慢：
-
+```
 ./build/mini_llama -p "nihao" -n 64 --temperature 0.7 --top-k 40 --bench
 GGUF config: vocab=151936 dim=896 layers=24 heads=14 kv_heads=2 head_dim=64 hidden_dim=4864 max_seq_len=32768
 GGUF model loaded successfully from models/qwen2/Qwen2-0.5B-Instruct-Q8_0.gguf
 Hai! Bagaimana saya bisa membantu Anda hari ini?（不是乱码，查了下是印尼语）
 benchmark: prefill=118540.64 ms (21 tok, 0.18 tok/s), decode=78903.80 ms (14 tok, 0.18 tok/s)
+```
 
-- 原有实现将q8_0数据整个转成f32后再进行计算，优化为逐块解量化计算，速度提升2倍左右
-
+- 原有实现将q8_0数据整个转成f32后再进行计算，优化为逐块解量化计算，速度提升2倍左右:
+```
+Hello! How can I assist you today?
+benchmark: prefill=63991.64 ms (21 tok, 0.33 tok/s), decode=27476.97 ms (9 tok, 0.33 tok/s)
+```
 
 2026-12-07
 ----------
