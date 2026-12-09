@@ -17,7 +17,7 @@ Tensor linear(const Tensor& x, const QuantizedTensor& w) {
         case QuantType::kF32:
             return linearDispatch(x, toTensor(w), defaultOpsMode());
         case QuantType::kQ80:
-            return linearDispatch(x, dequantizeFromQ80(w.q8_0_data,w.shape), defaultOpsMode());
+            return linearQ80Dispatch(x, w, defaultOpsMode());
         default:
             throw std::runtime_error("No supported quantized tensor.");
         }

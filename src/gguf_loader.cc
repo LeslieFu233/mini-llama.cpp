@@ -1,6 +1,7 @@
 #include "mllama/gguf_loader.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -22,8 +23,8 @@ std::vector<int> mapGgufShape(const std::vector<uint64_t>& gguf_shape) {
         shape.push_back(static_cast<int>(gguf_shape[0]));
         return shape;
     }
-    for (uint64_t dim : gguf_shape) {
-        shape.push_back(static_cast<int>(dim));
+    for (auto it = gguf_shape.rbegin(); it != gguf_shape.rend(); ++it) {
+        shape.push_back(static_cast<int>(*it));
     }
     return shape;
 }
