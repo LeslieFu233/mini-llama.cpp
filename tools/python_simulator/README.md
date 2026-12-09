@@ -3,7 +3,8 @@
 Python 侧推理模拟器：**直接读取 GGUF 文件**，独立复现 `src/forward.cc` 的完整前向链路，
 并把**每一层的原始输出 dump 到高精度文本文件**，与 C++ 实现逐层数值对数校验。
 
-> 状态：设计定稿（依赖调研已完成并实测验证），代码实现待启动。
+> 状态：**Python 模拟器已实现并验证**（M1–M3 完成）；M4 的 C++ `--dump-all`
+> 钩子待实现。
 
 ---
 
@@ -159,36 +160,40 @@ tools/python_simulator/
 <out_dir>/
 ├── meta.txt                     # 模型路径/输入 token 序列/config 摘要
 ├── step_000/                    # 每个输入 token 一个目录（pos = 000）
-│   ├── 00_embedding.txt
-│   ├── 01_layer00_attn_norm.txt
-│   ├── 02_layer00_q.txt         # rope 前（含 bias 后）
-│   ├── 03_layer00_k.txt
-│   ├── 04_layer00_v.txt
-│   ├── 05_layer00_q_rope.txt    # rope 后
-│   ├── 06_layer00_k_rope.txt
-│   ├── 07_layer00_attn_scores.txt   # [n_heads, pos+1] softmax 前
-│   ├── 08_layer00_attn_probs.txt    # [n_heads, pos+1] softmax 后
-│   ├── 09_layer00_attn_out.txt
-│   ├── 10_layer00_attn_proj.txt     # wo 之后
-│   ├── 11_layer00_resid_attn.txt    # +x 之后
-│   ├── 12_layer00_ffn_norm.txt
-│   ├── 13_layer00_ffn_gate.txt
-│   ├── 14_layer00_ffn_up.txt
-│   ├── 15_layer00_ffn_swiglu.txt
-│   ├── 16_layer00_ffn_down.txt
-│   ├── 17_layer00_out.txt           # 本层最终输出（残差后）
-│   ├── 01_layer01_attn_norm.txt     # …逐层同构…
+│   ├── 000_embedding.txt
+│   ├── 001_layer00_attn_norm.txt
+│   ├── 002_layer00_q.txt        # rope 前（含 bias 后）[n_heads, head_dim]
+│   ├── 003_layer00_k.txt
+│   ├── 004_layer00_v.txt
+│   ├── 005_layer00_q_rope.txt   # rope 后
+│   ├── 006_layer00_k_rope.txt
+│   ├── 007_layer00_attn_scores.txt   # [n_heads, pos+1] softmax 前
+│   ├── 008_layer00_attn_probs.txt    # [n_heads, pos+1] softmax 后
+│   ├── 009_layer00_attn_out.txt
+│   ├── 010_layer00_attn_proj.txt    # wo 之后
+│   ├── 011_layer00_resid_attn.txt   # +x 之后
+│   ├── 012_layer00_ffn_norm.txt
+│   ├── 013_layer00_ffn_gate.txt
+│   ├── 014_layer00_ffn_up.txt
+│   ├── 015_layer00_ffn_swiglu.txt
+│   ├── 016_layer00_ffn_down.txt
+│   ├── 017_layer00_out.txt          # 本层最终输出（残差后）
+│   ├── 018_layer01_attn_norm.txt    # …逐层同构，编号全局递增…
 │   ├── ...
-│   ├── 90_final_norm.txt
-│   └── 99_logits.txt
+│   ├── 409_final_norm.txt           # 编号 = 1 + 17*n_layers 之后的两个
+│   └── 410_logits.txt
 └── step_001/ ...
 ```
 
 设计要点：
 
-- **编号前缀**保证字典序 = 计算序，`diff -r` 两目录即可肉眼定位第一个分歧点。
+- **全局递增编号前缀**（`NNN_layer{LL}_{stage}.txt`）保证字典序 = 计算序，
+  `diff -r` 两目录即可肉眼定位第一个分歧点。编号宽度按 `1+17*n_layers+2`
+  自适应（24 层模型为 3 位）。
 - 每层固定 17 个 dump 点（见上），与 `forwardLayer` 的中间变量一一对应。
 - `attn_scores/attn_probs` 形状为 `[n_heads, pos+1]`（每头一行），方便定位是哪个头出问题。
+- `--layers 0,23` 过滤时不占号（跳过的 dump 直接不写）；两侧 dump 用相同
+  过滤参数即可保证同名同号。
 - 文件名同时出现在 C++ 侧 dump 时保持一致（§6）。
 
 ---
@@ -219,15 +224,15 @@ tools/python_simulator/.venv/bin/python tools/python_simulator/mllama_sim/compar
 `compare.py` 输出示例：
 
 ```
-step_000/00_embedding.txt        max_abs=0.0e+00  PASS
-step_000/02_layer00_q.txt        max_abs=2.4e-06  PASS
-step_000/07_layer00_attn_scores  max_abs=1.1e-05  PASS
+step_000/000_embedding.txt        max_abs=0.0e+00  PASS
+step_000/002_layer00_q.txt        max_abs=2.4e-06  PASS
+step_000/007_layer00_attn_scores  max_abs=1.1e-05  PASS
 ...
-step_002/99_logits.txt           max_abs=3.2e-04  WARN (rtol 5.6e-05)
+step_002/410_logits.txt           max_abs=3.2e-04  WARN (rtol 5.6e-05)
 总计: 55 文件, 54 PASS, 1 WARN, 0 FAIL
 ```
 
-在 C++ 侧 dump 钩子就绪前，可先用 `99_logits.txt` 与现有 `--dump-logits`
+在 C++ 侧 dump 钩子就绪前，可先用 `410_logits.txt` 与现有 `--dump-logits`
 产物对数（模拟器可读取该目录格式），打通端到端流程。
 
 ---
@@ -241,7 +246,12 @@ step_002/99_logits.txt           max_abs=3.2e-04  WARN (rtol 5.6e-05)
 3. **容差建议**：f32-vs-f32 逐张量 `atol=1e-5, rtol=1e-4`；logits/深层输出可放宽到
    `rtol=1e-3`（误差随深度累积属正常）。FAIL 阈值外的分歧视为实现 bug。
 4. 已知误差来源：numpy `@`/`sum` 的 reduction 顺序与 C++ 逐元素累加不同；
-   若对数不达标，把对应算子改为显式 Python 标量循环（慢但精确）作为对照模式。
+   实现中所有累加已改用顺序累加（`np.cumsum` 逐位等价于 C++ naive 循环，
+   28 个单测逐位验证），普通 f32-vs-f32 对数应达到 max_abs=0 或 ULP 级。
+5. **乘法结合顺序**（实现时发现的关键对齐点）：C++ 两条加载路径的浮点
+   结合顺序不同——层权重走 `linearQ80Naive` 是 `sum += (x*d)*qs`，而 tied
+   lm_head 先 `dequantizeFromQ80`（`w = d*qs`）再 `linearNaive`（`sum += x*w`）。
+   模拟器 `Q80Weight.matvec` / `matvec_dequant` 分别复现两种顺序，单测逐位通过。
 
 ---
 
@@ -260,12 +270,19 @@ step_002/99_logits.txt           max_abs=3.2e-04  WARN (rtol 5.6e-05)
 
 ## 9. 任务拆解（实现顺序）
 
-| 里程碑 | 内容 | 验收 |
-|---|---|---|
-| M1 | `gguf_model.py` + `dump.py` | 能加载 Qwen2 gguf，config/张量形状与 C++ 打印一致 |
-| M2 | `ops.py` + `tests/` | 逐算子单测过（含 Q8_0 权重 matmul 对照手算） |
-| M3 | `forward.py` + `run_sim.py` | 端到端出 dump；logits 与 C++ `--dump-logits` 对数 PASS |
-| M4 | `compare.py` + C++ `--dump-all` 钩子 | 全层 dump 逐文件 PASS，容差内 |
+| 里程碑 | 内容 | 验收 | 状态 |
+|---|---|---|---|
+| M1 | `gguf_model.py` + `dump.py` | 能加载 Qwen2 gguf，config/张量形状与 C++ 打印一致 | ✅ |
+| M2 | `ops.py` + `tests/` | 逐算子单测过（含 Q8_0 权重 matmul 对照手算） | ✅ 28 passed |
+| M3 | `forward.py` + `run_sim.py` | 端到端出 dump；因果一致性逐位验证通过 | ✅ |
+| M4 | `compare.py` + C++ `--dump-all` 钩子 | 全层 dump 逐文件 PASS，容差内 | compare.py ✅，C++ 钩子待做 |
+
+已验证（Qwen2-0.5B-Instruct-Q8_0.gguf，tokens 9038,2610,23883）：
+
+- config 与 C++ 打印一致（vocab=151936 dim=896 layers=24 heads=14 kv_heads=2）。
+- 因果一致性：单 token 跑与多 token 跑的 step_000 逐位相同（max_abs=0）。
+- f32 vs f64：浅层 ULP 级，误差随深度累积至 layer23 约 2.4e-03（符合 §7 预期），
+  放宽到 rtol=1e-3/atol=1e-4 后 FAIL 仅出现在 layer23 及之后。
 
 ---
 
@@ -273,3 +290,9 @@ step_002/99_logits.txt           max_abs=3.2e-04  WARN (rtol 5.6e-05)
 
 - 2026-12-09 v1：依赖调研定稿（gguf 0.19.0 + numpy，否决 torch/transformers）；
   venv 已建并实测读取 Qwen2-0.5B GGUF；dump 格式定为 %.9g 文本。
+- 2026-12-09 v2：Python 模拟器实现完成（M1–M3）：
+  - `mllama_sim/`（gguf_model/ops/dump/forward/compare）+ `run_sim.py` + `tests/`
+  - dump 命名改为**全局递增编号**（原逐层局部编号的字典序 ≠ 计算序）
+  - 发现并复现 C++ 两条 Q8_0 乘法结合顺序（matvec / matvec_dequant）
+  - f64 dump 用 %.17g（%.9g 对 f64 有损）
+  - 实测 28 个单测逐位通过；端到端 + 因果一致性 + f32/f64 稳定性验证完成

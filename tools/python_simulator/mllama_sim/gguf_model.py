@@ -2,15 +2,23 @@
 
 严格对齐 src/gguf_loader.cc 的语义（见 README.md §3.1）：
 
-- 张量名映射与 mapTensorName 一致：token_embd.weight / output_norm.weight /
-  output.weight / blk.{L}.attn_* / blk.{L}.ffn_*
+- 张量名映射与 mapTensorName 一致
 - 配置键 qwen2.* 优先、llama.* 回退；vocab_size 取 tokenizer.ggml.tokens 数组长度
-- GGML 2D 张量是 [in, out]（ne0 是最快维），gguf-py 的 t.data 已翻成 numpy
-  行主序 [out, in]，与 C++ mapGgufShape 的转置结果一致，直接使用
-- output.weight 缺失时 lm_head 与 token_embedding 绑定（C++ 同此语义）
-- general.architecture == "qwen2" → NeoX RoPE，否则 Normal RoPE
-- 权重以紧凑形式保存：Q8_0 保留块结构（d + qs），matvec 时按行块流式反量化，
-  避免整模型展开成 float32 的内存开销（与 C++ 保留 QuantizedTensor 同思路）
+- GGML 2D 张量是 [in, out]（ne0 最快），gguf-py 的 t.data 已是 numpy 行主序
+  [out, in]，与 C++ mapGgufShape 的转置结果一致，直接使用
+- output.weight 缺失时 lm_head 与 token_embedding 绑定
+- general.architecture == "qwen2" → NeoX RoPE，否则 Normal
+
+**乘法结合顺序**（对逐位对数至关重要）：
+
+- 层权重（load_weight → linearQ80Naive）：sum += (x*d)*qs
+- tied lm_head（load_f32 反量化 → toQuantizedTensor(F32) → linearNaive）：
+  w = d*qs，sum += x*w
+- token_embedding 行（load_f32 → dequantizeFromQ80）：w = d*qs
+
+因此 Q80Weight 提供 matvec（(x*d)*q 顺序）与 matvec_dequant（(d*q) 再 x*w
+顺序）两个入口，forward 按加载路径选择。两者的 (d*q) 与 (q*d) 乘法可交换，
+IEEE 下逐位一致。
 """
 
 from __future__ import annotations
@@ -25,10 +33,8 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError("需要 gguf 包：pip install -r requirements.txt") from exc
 
-# ---------------------------------------------------------------------------
-# 量化块布局（与 include/mllama/quantized_tensor.h 的 BlockQ80 一致：
+# Q8_0 块布局（对齐 include/mllama/quantized_tensor.h 的 BlockQ80：
 # float16 标度 d + 32 个 int8，块大小 32，无对齐填充）
-# ---------------------------------------------------------------------------
 Q80_BLOCK_SIZE = 32
 _Q80_BLOCK_DTYPE = np.dtype([("d", "<u2"), ("qs", "i1", (Q80_BLOCK_SIZE,))])
 assert _Q80_BLOCK_DTYPE.itemsize == 2 + Q80_BLOCK_SIZE
@@ -63,10 +69,11 @@ class ModelConfig:
 # 权重容器：统一 matvec / row 接口
 # ---------------------------------------------------------------------------
 class F32Weight:
-    """float32 权重 [out, in]，对应 C++ 的 Tensor / QuantizedTensor(kF32)。"""
+    """float32 权重 [out, in]，对应 linearNaive：sum += x[j]*w[i,j]。"""
 
     def __init__(self, data: np.ndarray):
-        assert data.ndim == 2
+        if data.ndim != 2:
+            raise ValueError(f"F32Weight expects 2D data, got {data.shape}")
         self.data = np.ascontiguousarray(data)
 
     @property
@@ -82,27 +89,29 @@ class F32Weight:
         return tuple(self.data.shape)
 
     def row(self, i: int) -> np.ndarray:
-        """取第 i 行 [in]（embedToken 查表用）。"""
+        """取第 i 行 [in]（embedToken 查表语义）。"""
         return np.asarray(self.data[i])
 
-    def matvec(self, x: np.ndarray, chunk_rows: int = 8192) -> np.ndarray:
-        """y = W @ x，行块流式 + 顺序累加（对齐 linearNaive 的累加顺序）。"""
+    def matvec(self, x: np.ndarray, chunk_rows: int = 0) -> np.ndarray:
         from .ops import fold_matvec
 
         return fold_matvec(self.data, x, chunk_rows=chunk_rows)
+
+    # F32 权重两种语义一致（linearNaive）
+    matvec_dequant = matvec
 
 
 class Q80Weight:
     """Q8_0 量化权重 [out, in]，保留块结构（d: fp16→fp32 标度，qs: int8）。
 
-    matvec 时按行块反量化（w = d * qs，与 dequantizeFromQ80 同一舍入）再与 x
-    相乘、顺序累加，避免整块权重同时展开成 float32。
+    块沿行内 in 维排布（块不跨行），与 linearQ80Naive 的访问顺序一致。
     """
 
     def __init__(self, d: np.ndarray, qs: np.ndarray, n_cols: int):
-        # d:   [out, n_blocks] float32（由 fp16 精确转换）
-        # qs:  [out, n_blocks, 32] int8
-        assert d.ndim == 2 and qs.ndim == 3
+        # d:  [out, n_blocks] float32（fp16 精确转换而来）
+        # qs: [out, n_blocks, 32] int8
+        if d.ndim != 2 or qs.ndim != 3 or qs.shape[:2] != d.shape:
+            raise ValueError("Q80Weight: d/qs shape mismatch")
         self.d = np.ascontiguousarray(d)
         self.qs = np.ascontiguousarray(qs)
         self._n_cols = int(n_cols)
@@ -120,7 +129,7 @@ class Q80Weight:
         return (self.n_rows, self.n_cols)
 
     def dequant_rows(self, r0: int, r1: int, dtype=np.float32) -> np.ndarray:
-        """反量化行区间 [r0, r1) → float32 [r1-r0, in]（w = d * qs）。"""
+        """反量化行区间 → [r1-r0, in]，w = d*qs（与 dequantizeFromQ80 同舍入）。"""
         blocks = self.qs[r0:r1].astype(dtype) * self.d[r0:r1, :, None].astype(dtype)
         flat = blocks.reshape(r1 - r0, -1)
         return flat[:, : self._n_cols]
@@ -128,9 +137,36 @@ class Q80Weight:
     def row(self, i: int) -> np.ndarray:
         return self.dequant_rows(i, i + 1)[0]
 
-    def matvec(self, x: np.ndarray, chunk_rows: int = 8192) -> np.ndarray:
-        from .ops import fold_matvec
+    def matvec(self, x: np.ndarray, chunk_rows: int = 0) -> np.ndarray:
+        """linearQ80Naive 语义：sum += (x[k]*d)*qs[k]，顺序累加。"""
+        from .ops import FOLD_BUDGET, fold_sum
 
+        dt = x.dtype
+        n_blocks = self.d.shape[1]
+        # 补齐到块边界，尾部丢弃（与 C++ k_end 截断一致）
+        x_pad = np.zeros(n_blocks * Q80_BLOCK_SIZE, dtype=dt)
+        x_pad[: self._n_cols] = x
+        xb = x_pad.reshape(n_blocks, Q80_BLOCK_SIZE)
+
+        if chunk_rows <= 0:
+            chunk_rows = max(1, FOLD_BUDGET // (n_blocks * Q80_BLOCK_SIZE))
+        out = np.empty(self.n_rows, dtype=dt)
+        for r0 in range(0, self.n_rows, chunk_rows):
+            r1 = min(r0 + chunk_rows, self.n_rows)
+            dd = self.d[r0:r1].astype(dt)     # [c, nb]
+            qq = self.qs[r0:r1].astype(dt)    # [c, nb, 32]
+            # (x*d)*q —— 与 linearQ80Naive 的 x.data[k]*d*qs[k] 左结合一致
+            prods = (xb[None, :, :] * dd[:, :, None]) * qq
+            flat = prods.reshape(r1 - r0, -1)[:, : self._n_cols]
+            out[r0:r1] = fold_sum(flat, axis=1)
+        return out
+
+    def matvec_dequant(self, x: np.ndarray, chunk_rows: int = 0) -> np.ndarray:
+        """tied lm_head 语义：w = d*qs 反量化后 linearNaive 的 sum += x*w。"""
+        from .ops import FOLD_BUDGET, fold_matvec
+
+        if chunk_rows <= 0:
+            chunk_rows = max(1, FOLD_BUDGET // max(self._n_cols, 1))
         out = np.empty(self.n_rows, dtype=x.dtype)
         for r0 in range(0, self.n_rows, chunk_rows):
             r1 = min(r0 + chunk_rows, self.n_rows)
@@ -163,10 +199,16 @@ class Model:
     config: ModelConfig
     token_embedding: object          # [vocab, dim]，支持 .row(i)
     final_norm: np.ndarray           # [dim]
-    lm_head: object                  # [vocab, dim]，支持 .matvec
+    lm_head: object                  # [vocab, dim]，支持 .matvec / .matvec_dequant
     layers: list = field(default_factory=list)
     tied_lm_head: bool = False
     source_path: str = ""
+
+    def lm_head_matvec(self, x: np.ndarray) -> np.ndarray:
+        """LM head 投影：tied 走反量化语义，独立 lm_head 走权重自身语义。"""
+        if self.tied_lm_head:
+            return self.lm_head.matvec_dequant(x)
+        return self.lm_head.matvec(x)
 
     def summary(self) -> str:
         c = self.config
@@ -266,54 +308,80 @@ def _get_array_len(reader, key: str) -> Optional[int]:
 # 张量 → 权重容器
 # ---------------------------------------------------------------------------
 def _tensor_logical_shape(t) -> tuple:
-    """ggml ne（[ne0, ne1, ...]，ne0 最快）→ numpy 行主序 shape（转置，同 mapGgufShape）。"""
+    """ggml ne（ne0 最快）→ numpy 行主序 shape（转置，同 mapGgufShape）。"""
     ne = tuple(int(s) for s in t.shape)
     return tuple(reversed(ne))
 
 
+def _parse_q80(t, out: int, inn: int):
+    """解析 Q8_0 原始块 → (d [out, nb] f32, qs [out, nb, 32] i8)。"""
+    n_blocks = (inn + Q80_BLOCK_SIZE - 1) // Q80_BLOCK_SIZE
+    raw = np.asarray(t.data)
+    if raw.dtype != np.uint8:
+        raw = raw.view(np.uint8)
+    raw = np.ascontiguousarray(raw).reshape(-1, n_blocks * _Q80_BLOCK_DTYPE.itemsize)
+    if raw.shape[0] != out:
+        raise ValueError(f"Q8_0 block row count mismatch: {raw.shape[0]} != {out}")
+    blocks = raw.view(_Q80_BLOCK_DTYPE)
+    # fp16 → fp32 位级精确（同 halfToFloat）
+    d = np.ascontiguousarray(blocks["d"]).view(np.float16).astype(np.float32)
+    qs = np.ascontiguousarray(blocks["qs"])
+    return d, qs
+
+
 def _tensor_to_weight(t) -> object:
+    """2D 权重张量 → F32Weight / Q80Weight。"""
+    tt = t.tensor_type
+    name = _gguf.GGMLQuantizationType
+    logical = _tensor_logical_shape(t)
+    if len(logical) != 2:
+        raise ValueError(f"weight tensor must be 2D, got {logical}")
+
+    if tt == name.F32:
+        data = np.asarray(t.data).reshape(logical)
+        return F32Weight(data.astype(np.float32, copy=False))
+
+    if tt == name.Q8_0:
+        out, inn = logical
+        d, qs = _parse_q80(t, out, inn)
+        return Q80Weight(d, qs, n_cols=inn)
+
+    # F16 / Q4_0 / Q4_1：C++ 计算侧（linear）只支持 F32/Q8_0，这里反量化成
+    # F32 以便实验，数值与 ggml 反量化一致。
+    deq = _gguf.quants.dequantize(np.asarray(t.data), tt)
+    deq = np.asarray(deq, dtype=np.float32).reshape(logical)
+    return F32Weight(deq)
+
+
+def _tensor_to_f32(t) -> np.ndarray:
+    """1D（或任意）张量 → float32（对齐 load_f32）。
+
+    F32 直读；Q8_0 走 dequantizeFromQ80 的 w = d*qs 舍入。
+    """
     tt = t.tensor_type
     name = _gguf.GGMLQuantizationType
     logical = _tensor_logical_shape(t)
 
     if tt == name.F32:
-        data = np.asarray(t.data)
-        if data.shape != logical:
-            data = data.reshape(logical)
-        return F32Weight(data.astype(np.float32, copy=False))
+        return np.asarray(t.data).reshape(logical).astype(np.float32, copy=False)
 
     if tt == name.Q8_0:
-        if len(logical) != 2:
-            raise ValueError(f"Q8_0 张量仅支持 2D，得到 {logical}")
-        out, inn = logical
-        n_blocks = (inn + Q80_BLOCK_SIZE - 1) // Q80_BLOCK_SIZE
+        total = 1
+        for s in logical:
+            total *= s
+        n_blocks = (total + Q80_BLOCK_SIZE - 1) // Q80_BLOCK_SIZE
         raw = np.asarray(t.data)
-        if raw.ndim == 1:
-            raw = raw.reshape(-1, n_blocks * _Q80_BLOCK_DTYPE.itemsize)
-        blocks = raw.view(_Q80_BLOCK_DTYPE).reshape(out, n_blocks)
-        d = blocks["d"].view(np.float16).astype(np.float32)  # fp16→fp32 精确
-        qs = blocks["qs"]
-        return Q80Weight(d, qs, n_cols=inn)
+        if raw.dtype != np.uint8:
+            raw = raw.view(np.uint8)
+        raw = np.ascontiguousarray(raw).reshape(-1, n_blocks * _Q80_BLOCK_DTYPE.itemsize)
+        blocks = raw.view(_Q80_BLOCK_DTYPE)
+        d = np.ascontiguousarray(blocks["d"]).view(np.float16).astype(np.float32)
+        qs = np.ascontiguousarray(blocks["qs"]).astype(np.float32)
+        flat = (d[:, :, None] * qs).reshape(-1)[:total]
+        return flat.reshape(logical).astype(np.float32, copy=False)
 
-    # F16 / Q4_0 / Q4_1：C++ 计算侧尚不支持（linear 只分派 F32/Q8_0），
-    # 这里统一反量化成 F32 以便实验，数值等同 ggml 反量化。
     deq = _gguf.quants.dequantize(np.asarray(t.data), tt)
-    deq = np.asarray(deq, dtype=np.float32)
-    if deq.shape != logical:
-        deq = deq.reshape(logical)
-    return F32Weight(deq)
-
-
-def _tensor_to_f32(t) -> np.ndarray:
-    """标量/向量张量（norm、bias、embedding 行）→ float32 numpy。
-
-    对齐 load_f32：F32 直读；Q8_0 走 dequantizeFromQ80 的同一舍入（w = d * qs）。
-    """
-    w = _tensor_to_weight(t)
-    if isinstance(w, F32Weight):
-        return w.data
-    assert isinstance(w, Q80Weight)
-    return w.dequant_rows(0, w.n_rows, dtype=np.float32)
+    return np.asarray(deq, dtype=np.float32).reshape(logical)
 
 
 # ---------------------------------------------------------------------------

@@ -319,7 +319,8 @@ void printRequestTrace(const RequestContext& request, std::ostream& out = std::c
 
 // ---------------------------------------------------------------------------
 // GGUF 对话驱动：load model + tokenizer -> PromptBuilder -> prefill/decode -> 采样
-// 说明：本轮每轮对话都重建 MllamaContext（整段 prompt 重新 prefill），不做 KV 前缀复用。
+// 说明：MllamaContext 跨轮存活，配合 ChatSession::prefix_cache（RadixTree）做 KV 前缀复用，
+//       每轮只 prefill 未命中前缀的新增 token；/clear 清空树后自然退回全量 prefill。
 // ---------------------------------------------------------------------------
 struct GenParams {
     int n_predict = 64;
@@ -355,20 +356,27 @@ size_t utf8CompleteLen(const std::string& s) {
 
 // 对一段 prompt 跑 prefill + decode，边生成边打印，返回完整回复文本。
 std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const std::string& prompt,
-                          const GenParams& gp, BenchmarkResult& bench) {
+                          const GenParams& gp, BenchmarkResult& bench,
+                          MllamaContext& ctx, ChatSession& session) {
     std::vector<int> ids = tok.encode(prompt);
-    const int max_seq = model.config.max_seq_len;
-    if (static_cast<int>(ids.size()) >= max_seq) {
-        std::cerr << "\n[error] prompt too long: " << ids.size() << " tokens >= max_seq_len " << max_seq << "\n";
+    const int maxSeq = model.config.max_seq_len;
+    if (static_cast<int>(ids.size()) >= maxSeq) {
+        std::cerr << "\n[error] prompt too long: " << ids.size() << " tokens >= max_seq_len " << maxSeq << "\n";
         return "";
     }
 
-    MllamaContext ctx(&model);
-    // prefill：一次算完所有 prompt token，返回最后一个位置的 logits
-    bench.prefill_tokens = static_cast<int>(ids.size());
-    const auto prefill_start = RequestClock::now();
-    Tensor logits = forwardBatch(ctx, model, MiniBatch::fromTokens(ids, 0));
-    bench.prefill_ms = elapsedMs(prefill_start);
+    // prefill：RadixTree 命中前缀的 KV 直接复用，只算未命中的尾巴 token
+    size_t hit = session.longestCachedPrefix(ids);
+    if (!ids.empty() && hit >= ids.size()) {
+        hit = ids.size() - 1;  // 整段命中时至少重算最后一个 token，保证拿到 logits
+    }
+    bench.prefill_tokens = static_cast<int>(ids.size() - hit);
+    const auto prefillStart = RequestClock::now();
+    Tensor logits = forwardBatch(ctx, model,
+                                 MiniBatch::fromTokens(std::vector<int>(ids.begin() + hit, ids.end()),
+                                                       static_cast<int>(hit)));
+    bench.prefill_ms = elapsedMs(prefillStart);
+    session.setTokenHistory(ids);  // 已评估 token 序列，decode 中逐个追加
     int pos = static_cast<int>(ids.size());  // forwardBatch 停在 P-1，decode 从 P 开始
 
     MllamaSampler sampler(gp.seed);
@@ -387,7 +395,7 @@ std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const
 
     bench.decode_ms = 0.0;
     bench.decode_tokens = 0;
-    for (int step = 0; step < gp.n_predict && pos < max_seq; ++step) {
+    for (int step = 0; step < gp.n_predict && pos < maxSeq; ++step) {
         const int next = (gp.temperature > 0.0f && gp.top_k > 0)
                              ? sampler.sampleTopK(logits, gp.temperature, gp.top_k)
                              : MllamaSampler::sampleGreedy(logits);
@@ -399,11 +407,16 @@ std::string generateReply(const MllamaModel& model, const ITokenizer& tok, const
             flush(false);
         }
         ctx.pos = pos++;  // 契约：位置由调用方推进
-        const auto decode_start = RequestClock::now();
+        const auto decodeStart = RequestClock::now();
         logits = forwardToken(ctx, model, next);
-        bench.decode_ms += elapsedMs(decode_start);
+        bench.decode_ms += elapsedMs(decodeStart);
         ++bench.decode_tokens;
+        session.appendToken(next);  // 生成的 token 也进了 KV，登记给下一轮命中
     }
+
+    // 本轮评估过的完整序列（prompt+回复）登记进 radix 树，供下一轮前缀复用
+    session.recordPrefix(session.token_history);
+    session.recordTurn(bench.prefill_tokens, bench.decode_tokens, bench.prefill_ms + bench.decode_ms);
 
     if (gp.stream) {
         flush(true);
@@ -448,7 +461,8 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
     if (oneshot) {
         session.addMessage("user", prompt_text);
         BenchmarkResult bench;
-        generateReply(model, *tok, builder.build(session.messages), gp, bench);
+        MllamaContext ctx(&model);
+        generateReply(model, *tok, builder.build(session.messages), gp, bench, ctx, session);
         std::cout << "\n";
         if (gp.bench) {
             std::cout << bench.format() << "\n";
@@ -458,6 +472,7 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
 
     Terminal term;
     term.printMessage("interactive chat. commands: /help /clear /quit");
+    MllamaContext ctx(&model);  // 跨轮存活：KV cache 配合 session.prefix_cache 做前缀复用
     while (true) {
         term.printUserPrompt();
         const std::string line = term.readLine();
@@ -475,7 +490,7 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
             continue;
         }
         if (line == "/clear") {
-            session.clear();
+            session.clear();  // 连 prefix_cache/token_history 一起清；KV 格子下轮全量 prefill 自然覆写
             term.printMessage("history cleared");
             continue;
         }
@@ -484,7 +499,7 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
         const std::string prompt = builder.build(session.messages);
         term.printAssistantPrefix();
         BenchmarkResult bench;
-        const std::string reply = generateReply(model, *tok, prompt, gp, bench);
+        const std::string reply = generateReply(model, *tok, prompt, gp, bench, ctx, session);
         term.newLine();
         if (gp.bench) {
             term.printMessage(bench.format());
