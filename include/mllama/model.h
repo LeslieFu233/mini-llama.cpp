@@ -1,6 +1,9 @@
 #pragma once
 #include "mllama/ops.h"
 #include "mllama/quantized_tensor.h"
+
+#include "mllama/cuda/cuda_runtime.h"
+
 namespace mllama {
 struct ModelConfig {
     int vocab_size = 128;  //词表长度
@@ -53,4 +56,5 @@ struct MllamaModel {
     QuantizedTensor lm_head;
     Tensor final_norm;
 };
+
 }  // namespace mllama

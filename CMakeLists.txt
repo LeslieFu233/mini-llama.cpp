@@ -12,6 +12,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 file(
     GLOB ML_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ops_impl/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizers_impl/*.cc
 )
@@ -21,6 +22,20 @@ list(REMOVE_ITEM ML_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cc)
 add_library(mllama_core OBJECT ${ML_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc/utf8proc.c
 )
+
+option(MLLAMA_ENABLE_CUDA "Build the CUDA backend" ON)
+if(MLLAMA_ENABLE_CUDA)
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES native)   # 构建机没 GPU 时改成显式列表，如 80;90
+    endif()
+    # target_sources(mllama_core PRIVATE src/cuda/cuda_backend.cu)   # 真实现
+    target_compile_definitions(mllama_core PUBLIC MLLAMA_WITH_CUDA)
+    target_link_libraries(mllama_core PUBLIC CUDA::cudart CUDA::cublas)
+    set_target_properties(mllama_core PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+endif()
+
 target_include_directories(mllama_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc>
@@ -102,6 +117,13 @@ add_executable(quant_test tests/quant_test.cc)
 target_link_libraries(quant_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
 target_compile_options(quant_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(quant_test)
+
+# CUDA 运行时测试：tests/cuda_runtime_test.cc
+# （注意：src/cuda/cuda_runtime.cc 目前不被 src/*.cc glob 收集，需先修复构建接线）
+add_executable(cuda_runtime_test tests/cuda_runtime_test.cc)
+target_link_libraries(cuda_runtime_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(cuda_runtime_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(cuda_runtime_test)
 
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)

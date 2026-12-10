@@ -1,5 +1,5 @@
 #include "mllama/quant.h"
-
+#include "mllama/utils.h"
 #include <cmath>
 #include <cstdint>
 #include <cstring>

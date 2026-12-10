@@ -1,5 +1,5 @@
 #include "mllama/tensor.h"
-
+#include "mllama/utils.h"
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -9,39 +9,6 @@ namespace detail {
 
 const char* callerName(const char* caller) {
     return caller == nullptr ? "Tensor" : caller;
-}
-
-std::string shapeToString(const std::vector<int>& shape) {
-    std::string s = "[";
-    for (size_t i = 0; i < shape.size(); ++i) {
-        if (i > 0) {
-            s += ", ";
-        }
-        s += std::to_string(shape[i]);
-    }
-    s += "]";
-    return s;
-}
-
-// 需要保证shape均通过此校验
-size_t checkedNumel(const std::vector<int>& shape, const char* caller) {
-    size_t total = 1;
-    for (size_t axis = 0; axis < shape.size(); ++axis) {
-        const int dim = shape[axis];
-        if (dim < 1) {
-            throw std::runtime_error(std::string(callerName(caller)) + ": dimension at axis " + std::to_string(axis) +
-                                     " must be great, got " + std::to_string(dim) + " in shape " +
-                                     shapeToString(shape));
-        }
-        // 预测 total * kDimSize 会不会溢出
-        const size_t kDimSize = static_cast<size_t>(dim);
-        if (total > std::numeric_limits<size_t>::max() / kDimSize) {
-            throw std::runtime_error(std::string(callerName(caller)) + ": shape element count overflow for " +
-                                     shapeToString(shape));
-        }
-        total *= kDimSize;
-    }
-    return total;
 }
 
 void checkAxisIndex(const Tensor& t, int axis, int flat_index, const char* caller) {

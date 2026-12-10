@@ -91,8 +91,7 @@ BpeTokenizer loadFullByteVocab(const std::vector<std::pair<std::string, int>>& e
 // ==================== 加载 ====================
 
 TEST(BpeLoadTest, ParsesVocabMergesAndAddedTokens) {
-    const BpeTokenizer tok = loadFixture(
-        {{"a", 3}, {"b", 5}}, {"a b"}, {{"<|e|>", 9, true}, {"xx", 10, false}});
+    const BpeTokenizer tok = loadFixture({{"a", 3}, {"b", 5}}, {"a b"}, {{"<|e|>", 9, true}, {"xx", 10, false}});
 
     EXPECT_EQ(tok.vocabSize(), 10);  // max_id + 1
     EXPECT_EQ(tok.bosId(), -1);      // bpe 约定：不提供 bos/eos/unk
@@ -162,15 +161,13 @@ TEST(BpeByteLevelTest, EncodeIsDeterministic) {
 
 TEST(BpeMergeTest, LowerRankMergesFirst) {
     // rank: "a b"=0 优先于 "b c"=1 -> abc 得 [ab][c]
-    const BpeTokenizer tok =
-        loadFixture({{"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"bc", 4}}, {"a b", "b c"});
+    const BpeTokenizer tok = loadFixture({{"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"bc", 4}}, {"a b", "b c"});
     EXPECT_EQ(tok.encode("abc"), std::vector<int>({3, 2}));
 }
 
 TEST(BpeMergeTest, LowerRankMergesFirstReversedOrder) {
     // 文件里 rank 交换 -> abc 得 [a][bc]
-    const BpeTokenizer tok =
-        loadFixture({{"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"bc", 4}}, {"b c", "a b"});
+    const BpeTokenizer tok = loadFixture({{"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"bc", 4}}, {"b c", "a b"});
     EXPECT_EQ(tok.encode("abc"), std::vector<int>({0, 4}));
 }
 
@@ -182,8 +179,7 @@ TEST(BpeMergeTest, LeftmostPairWinsOnRankTie) {
 
 TEST(BpeMergeTest, ChainedMergesApplyInOrder) {
     // (a,b)->ab 然后 (ab,c)->abc，多轮合并
-    const BpeTokenizer tok =
-        loadFixture({{"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"abc", 4}}, {"a b", "ab c"});
+    const BpeTokenizer tok = loadFixture({{"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"abc", 4}}, {"a b", "ab c"});
     EXPECT_EQ(tok.encode("abc"), std::vector<int>({4}));
 }
 
@@ -191,17 +187,16 @@ TEST(BpeMergeTest, MergeNeverCrossesPretokenBoundary) {
     // "hello world" 预分词为 "hello" + " world"：(o, Ġ) 是陷阱规则，
     // 跨词边界不得合并 -> "oĠ" token 绝不能出现
     const std::string kTrap = mappedOf('o') + mappedOf(' ');
-    const BpeTokenizer tok = loadFixture(
-        {{mappedOf('h'), 0},
-         {mappedOf('e'), 1},
-         {mappedOf('l'), 2},
-         {mappedOf('o'), 3},
-         {mappedOf(' '), 4},
-         {mappedOf('w'), 5},
-         {mappedOf('r'), 6},
-         {mappedOf('d'), 7},
-         {kTrap, 8}},
-        {mappedOf('o') + " " + mappedOf(' ')});
+    const BpeTokenizer tok = loadFixture({{mappedOf('h'), 0},
+                                          {mappedOf('e'), 1},
+                                          {mappedOf('l'), 2},
+                                          {mappedOf('o'), 3},
+                                          {mappedOf(' '), 4},
+                                          {mappedOf('w'), 5},
+                                          {mappedOf('r'), 6},
+                                          {mappedOf('d'), 7},
+                                          {kTrap, 8}},
+                                         {mappedOf('o') + " " + mappedOf(' ')});
     const std::vector<int> ids = tok.encode("hello world");
     EXPECT_FALSE(containsId(ids, 8)) << "合并跨越了预分词边界";
     EXPECT_EQ(tok.decode(ids), "hello world");
@@ -218,14 +213,13 @@ TEST(BpeMergeTest, DigitsGroupInOnePretokenPiece) {
 TEST(BpeMergeTest, ContractionSplitsFromWordBody) {
     // "don't" 预分词为 "don" + "'t"：(n, ') 是陷阱规则，不得跨缩写边界合并
     const std::string kTrap = mappedOf('n') + mappedOf('\'');
-    const BpeTokenizer tok = loadFixture(
-        {{mappedOf('d'), 0},
-         {mappedOf('o'), 1},
-         {mappedOf('n'), 2},
-         {mappedOf('\''), 3},
-         {mappedOf('t'), 4},
-         {kTrap, 5}},
-        {mappedOf('n') + " " + mappedOf('\'')});
+    const BpeTokenizer tok = loadFixture({{mappedOf('d'), 0},
+                                          {mappedOf('o'), 1},
+                                          {mappedOf('n'), 2},
+                                          {mappedOf('\''), 3},
+                                          {mappedOf('t'), 4},
+                                          {kTrap, 5}},
+                                         {mappedOf('n') + " " + mappedOf('\'')});
     const std::vector<int> ids = tok.encode("don't");
     EXPECT_FALSE(containsId(ids, 5)) << "合并跨越了缩写边界";
     EXPECT_EQ(tok.decode(ids), "don't");

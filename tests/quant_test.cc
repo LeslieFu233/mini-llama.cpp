@@ -216,7 +216,10 @@ TEST(QuantSizeTest, SingleElementUsesOneBlock) {
     const Tensor t = makeTensor({1}, {0.25f});
     const std::vector<BlockQ80> blocks = quantizeToQ80(t);
     ASSERT_EQ(blocks.size(), 1U);
-    EXPECT_FLOAT_EQ(dequantizeFromQ80(blocks, t.shape).at1(0), 0.25f);
+    // 量化固有损失：d = 0.25/127 无法被 fp16 精确表示，断言 d/2 精度界即可
+    //（逐位相等只对 fp16 可精确表示的 scale 成立，见 ExactlyRepresentable 用例）
+    const float d = storedScale(blocks[0]);
+    EXPECT_NEAR(dequantizeFromQ80(blocks, t.shape).at1(0), 0.25f, d * 0.5005f + 1e-6f);
 }
 
 TEST(QuantSizeTest, ExactlyOneBlockOf32) {

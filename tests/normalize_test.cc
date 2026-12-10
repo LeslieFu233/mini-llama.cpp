@@ -28,6 +28,9 @@
 #include <gtest/gtest.h>
 
 #include "mllama/ops.h"
+// 白盒依赖：OpsMode / *Dispatch 已移入内部头 src/ops_impl/ops_impl.h。
+// 模式一致性用例（为将来的 threaded/SIMD 实现护航）需要它。
+#include "../src/ops_impl/ops_impl.h"
 
 namespace mllama {
 

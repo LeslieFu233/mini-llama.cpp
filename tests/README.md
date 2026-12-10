@@ -7,7 +7,7 @@
 |---|---|
 | 测试框架 | GoogleTest（`libgtest-dev`），驱动方式 `ctest` |
 | 语言标准 | C++17 |
-| 用例总数 | **182**（9 个测试可执行文件） |
+| 用例总数 | **217**（10 个测试可执行文件） |
 | 被测代码 | `include/mllama/`、`src/`（测试代码不修改被测代码） |
 
 ## 1. 被测对象与测试文件映射
@@ -23,6 +23,7 @@
 | `tests/sampler_test.cc` | `sampler_test` | `MllamaSampler`、`sampleGreedy`、`sampleTopK` | `include/mllama/sampler.h`、`src/sampler.cc` | 22 |
 | `tests/forward_test.cc` | `forward_test` | `forwardToken`、`forwardBatch` 推理链路 | `include/mllama/forward.h`、`src/forward.cc` | 20 |
 | `tests/quant_test.cc` | `quant_test` | Q8_0 量化/反量化、fp16 标度转换 | `include/mllama/quant.h`、`src/quant.cc` | 23 |
+| `tests/cuda_runtime_test.cc` | `cuda_runtime_test` | CUDA 运行时封装与 CudaDeviceBuffer | `include/mllama/cuda/cuda_runtime.h`、`src/cuda/cuda_runtime.cc` | 35 |
 
 ## 2. 测试环境与运行方法
 
@@ -339,6 +340,53 @@ stored_d）。重点三轴：转换正确性、尺寸边界、计算精度。
 | 22 | QuantEdgeTest.SubnormalScaleBlockStillWorks | d 为 fp16 非正规数 | M5 | 正常量化且保持 d/2 界 |
 | 23 | QuantEdgeTest.HugeValuesFailExplicitlyOrStayBounded | d 超出 fp16 范围 | M5 | 显式报错或误差有界 |
 
+### 4.10 cuda_runtime（cuda_runtime_test.cc，35 项）
+
+**三态测试设计**（同一份用例在三种环境都给出有效断言）：A stub 构建（未定义
+`MLLAMA_WITH_CUDA`）验证防御契约——所有运行函数抛 `std::runtime_error`；
+B CUDA 构建无驱动——底层错误包装成 `runtime_error` 传播、不崩溃；
+C 有 GPU——验证正向语义。无 GPU 时正向用例 `GTEST_SKIP` 并注明原因。
+纯函数（cudaFormatDeviceInfo）与不依赖 CUDA 的防御检查（尺寸/null 校验、
+默认与移动语义）在任何环境都完整执行。
+
+| # | 用例 | 测试项 | 方法 | 预期结果 |
+|---|---|---|---|---|
+| 1 | CudaStubTest.RuntimeBuiltFlagMatchesBuildConfiguration | 构建宏与运行时一致 | M1 | 与 MLLAMA_WITH_CUDA 同真值 |
+| 2 | CudaStubTest.AllRuntimeFunctionsThrowNotBuilt | stub 全函数防御契约 | M3 | 全部抛 `std::runtime_error` |
+| 3 | CudaStubTest.NotBuiltMessageIsActionable | 错误信息可操作 | M1 | 含 "CUDA backend was not built" |
+| 4 | CudaDeviceTest.DeviceCountWorksOrPropagatesDriverError | count 或驱动错误传播 | M3 | 不崩溃、信息非空 |
+| 5 | CudaDeviceTest.DeviceCountCrashesOnMissingDriver | 无驱动以异常报告 | M3 | 抛异常而非崩溃 |
+| 6 | CudaDeviceTest.SetDeviceIdRejectsInvalidIds | 非法设备号 | M3 | -1/越界抛异常 |
+| 7 | CudaDeviceTest.GetDeviceInfoFieldsAreSane | 设备信息字段合理性 | M1 | name 非空、memory>0、版本>0 |
+| 8 | CudaDeviceTest.GetDeviceInfoRejectsInvalidIds | info 边界校验 | M3 | 负数/越界抛异常 |
+| 9 | CudaFormatTest.FormatsKnownFieldsExactly | 格式化精确字符串 | M1 | 逐字符相等 |
+| 10 | CudaFormatTest.FormatsZeroInfoWithoutCrash | 零值字段 | M5 | 不崩、格式完整 |
+| 11 | CudaFormatTest.FormatsFractionalMemoryWithDefaultPrecision | GiB 换算与精度 | M1 | "8.5"/"12.3457" |
+| 12 | CudaMemcpyTest.ZeroByteCopyIsNoop | 0 字节拷贝约定 | M5 | built 时不抛（no-op） |
+| 13 | CudaMemcpyTest.RejectsNullPointersForNonEmptyCopy | null 参数校验 | M3 | 消息含 "non-null" |
+| 14 | CudaMemcpyTest.HostToDeviceRoundTripPreservesBytes | H2D→D2H 往返 | M2 | 逐位一致 |
+| 15 | CudaMemcpyTest.DeviceToDeviceCopyPreservesBytes | D2D 拷贝 | M2 | 逐位一致 |
+| 16 | CudaMemcpyTest.HostToHostCopyWorks | H2H 拷贝 | M2 | 逐位一致 |
+| 17 | CudaMemcpyTest.MallocZeroReturnsNull | 0 字节分配 | M5 | 返回 nullptr |
+| 18 | CudaMemcpyTest.FreeNullptrIsSafe | free(nullptr) | M5 | 不抛 |
+| 19 | CudaMemcpyTest.HugeAllocationFailsWithRuntimeError | 超大分配 | M5 | 抛异常不崩 |
+| 20 | CudaBufferTest.DefaultBufferIsEmpty | 默认构造状态 | M1 | 全默认值 |
+| 21 | CudaBufferTest.ZeroByteConstructionKeepsDeviceId | 零字节构造 | M5 | deviceId 保留 |
+| 22 | CudaBufferTest.AllocThrowsInCurrentEnvironment | 分配（分模式） | M3 | stub/无驱动抛；有 GPU 成功 |
+| 23 | CudaBufferTest.MoveTransfersOwnership | 移动构造 | M7 | 源归零、目标接管 |
+| 24 | CudaBufferTest.MoveAssignmentReleasesTarget | 移动赋值释放目标 | M7 | 无泄漏语义 |
+| 25 | CudaBufferTest.SelfMoveIsSafe | 自移动 | M7 | 状态不变 |
+| 26 | CudaBufferTest.ResetClearsStateIncludingDeviceId | reset() 全清契约 | M7 | 默认态（红→问题 3） |
+| 27 | CudaBufferTest.ResetWithZeroBytesKeepsDeviceId | reset(0,id) 现状 | M5 | deviceId 保留 |
+| 28 | CudaBufferTest.UploadDownloadZeroBytesIsNoop | 0 字节无害约定 | M5 | 不抛（红→问题 2） |
+| 29 | CudaBufferTest.UploadExceedsBufferThrows | 上传越界 | M3 | "exceeds" 异常 |
+| 30 | CudaBufferTest.DownloadExceedsBufferThrows | 下载越界 | M3 | "exceeds" 异常 |
+| 31 | CudaBufferTest.DestructorNeverThrows | 析构静默 | M7 | 空/移动后不抛 |
+| 32 | CudaBufferTest.RoundTripPreservesBytes | upload→download 往返 | M2 | 逐位一致（GPU） |
+| 33 | CudaBufferTest.PartialUploadAndDownloadRespectsBounds | 部分传输与边界 | M5 | 恰等容量合法、越界抛 |
+| 34 | CudaBufferTest.ResetReallocatesAcrossSizes | 大小重分配序列 | M5 | 状态正确（GPU） |
+| 35 | CudaBufferTest.MovedFromBufferIsReusable | 移动后源可复用 | M7 | 重新分配成功（GPU） |
+
 ## 5. 命名与组织规范
 
 - **测试文件**：`tests/<模块>_test.cc`，与被测实现文件一一对应（`normalize_test.cc` 覆盖 rmsNorm+softmax 两个同文件算子）。
@@ -347,10 +395,13 @@ stored_d）。重点三轴：转换正确性、尺寸边界、计算精度。
   `Value`（数值）/ `Oracle`（对照）/ `Shape`（形状）/ `Contract`（异常与副作用）/
   `Mode`（分发与模式）/ `Greedy`（贪心语义）/ `TopK`（采样主路径）/ `Random`（随机契约）/
   `Insert`（结构插入）/ `Token`（单步推理）/ `Batch`（批推理）/ `Model`（模型级契约）/
-  `Half`（浮点转换）/ `RoundTrip`（量化往返精度）/ `Size`（尺寸布局）/ `Edge`（退化与超范围）。
+  `Half`（浮点转换）/ `RoundTrip`（量化往返精度）/ `Size`（尺寸布局）/ `Edge`（退化与超范围）/
+  `Stub`（防御契约）/ `Device`（设备查询）/ `Format`（格式化）/ `Memcpy`（拷贝语义）/ `Buffer`（RAII 缓冲）。
 - **用例名**：PascalCase，动宾或性质描述（如 `ThrowsOnShapeMismatch`、`IsShiftInvariant`）。
 - **同名套件约定**：`OpsModeTest` 在 matmul/linear 两个二进制中各自成立（gtest 套件名在进程内唯一即可）。
 - **helper**：`makeXxx`（构造）、`referenceXxx`（oracle）、`expectXxx`（断言），放各文件匿名命名空间，不跨文件共享。
+- **白盒依赖**：dispatch 层（`OpsMode`/`*Dispatch`）已移入内部头 `src/ops_impl/ops_impl.h`，
+  ops 类测试以相对路径 `#include "../src/ops_impl/ops_impl.h"` 覆盖模式一致性（内部接口变更会在编译期暴露）。
 
 ## 6. 当前已知失败与缺陷映射
 
@@ -366,6 +417,10 @@ stored_d）。重点三轴：转换正确性、尺寸边界、计算精度。
 | D6 `quantizeToQ80` 缺 `return blocks;` → UB（`-Wreturn-type` 警告 + UBSan 运行时实锤） | quant 全部用例（返回垃圾/崩溃） | `src/quant.cc:146` | 函数末尾补 `return blocks;` |
 | D7 `floatToHalf` 舍入条件错：`(man & 0x6000) == 0x6000` 与舍入余数无关，精确值被多加 1 ULP（65504→inf） | `QuantHalfTest.HalfRoundTripIsBitExact`、`FloatToHalfSaturatesToInfinity` | `src/quant.cc:85` | ✅ 已修复（2026-12-09）：判据改为按 13 位余数 `rem > 0x1000 \|\| (rem == 0x1000 && m&1)` |
 | D8 退化标度无防护：d 在 fp16 下溢为 0 时 `q/id` 除零（UB），上溢为 inf 时静默出垃圾；空张量量化/反量化往返不闭合 | `QuantEdgeTest.TinyValues/HugeValues`、`QuantSizeTest.EmptyTensorRoundTrips` | `src/quant.cc:123-135`、`checkedNumel` 空 shape 语义 | 零标度块码置 0；d 超出 fp16 范围显式报错；空 shape 往返闭合 |
+| D9 CUDA 构建断链：glob 不收录 `src/cuda/`，`cuda_runtime.cc` 从未编译（`cuda_backend.cu` 被注释），但 `MLLAMA_ENABLE_CUDA` 默认 ON（全库定义 `MLLAMA_WITH_CUDA` 并链 cudart）→ 调用者 `undefined reference` | 全部 cuda 用例（链接失败） | CMakeLists 的 `src/*.cc` glob | glob 加 `src/cuda/*.cc` |
+| D10 `upload`/`download` 0 字节不一致：先 `cudaSetDeviceId` 再拷贝，空 buffer 上 0 字节操作也抛异常（`cudaMemcpyBytes` 自身约定 0 字节 no-op） | `CudaBufferTest.UploadDownloadZeroBytesIsNoop` | `src/cuda/cuda_runtime.cc:206-220` | 0 字节直接返回 |
+| D11 `reset()`/`deviceId()` 语义不一致：空 buffer 上 `reset()` 提前返回不清 `device_id_`，与 `reset(0,id)` 的保留语义纠缠 | `CudaBufferTest.ResetClearsStateIncludingDeviceId` | `src/cuda/cuda_runtime.cc:183-192` | `reset()` 无条件回到默认态 |
+| D12 d 落在 fp16 非正规区间时 scale 向下舍入（步长 5.96e-8 可偏小 ~38%）→ 峰值元素 `x/id > 127` 被钳位 → 误差达 ~40·(d/2) | `QuantEdgeTest.SubnormalScaleBlockStillWorks` | `src/quant.cc` scale 存储处 | scale 向上取整到可表示的 fp16（保证 `max|x| <= 127*stored_d`） |
 
 > 状态更新（2026-12-08）：D1（rmsNormDispatch 签名）、D2（softmax `std::max` UB，
 > 已改为手写求 max 循环）、D3（swiGlu 符号）、D4（sampleTopK max_logit 溢出）均已修复
@@ -374,6 +429,14 @@ stored_d）。重点三轴：转换正确性、尺寸边界、计算精度。
 > 状态更新（2026-12-09）：新发现 D5~D8（Q8_0 量化）。D5/D6 已修复，D7 已修复
 > （测试代理修复）；当前剩 D4（截断取整，5 红）与 D8（边界防护，2 红）、
 > 及空张量往返（1 红），共 8 红待修。
+>
+> 状态更新（2026-12-10）：新发现 D9~D11（cuda_runtime）。D9 修复前 cuda_runtime_test
+> 链接失败；双配置验证（stub/CUDA）各 2 红 = D10+D11，正向用例待有 GPU 的环境执行。
+>
+> 状态更新（2026-12-10 晚）：dispatch 层移入内部头后测试以白盒 include 适配
+> （模式一致性用例保留，为 threaded/SIMD 实现护航）；D4（截断取整）已修复、
+> D9 已由用户修复；新发现 D12。当前 217 项 **212 绿 5 红**（quant 3：EmptyTensor /
+> SubnormalScale(D12) / HugeValues(D8)；cuda 2：D10/D11）。
 
 **代码审查遗留项（无红用例，待设计决策/文档化）**：
 

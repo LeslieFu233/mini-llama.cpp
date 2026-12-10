@@ -49,6 +49,4 @@ Tensor makeTensor3D(int d0, int d1, int d2, float fill = 0.0f);
 
 // Create a 4D tensor
 Tensor makeTensor4D(int d0, int d1, int d2, int d3, float fill = 0.0f);
-namespace detail{
-size_t checkedNumel(const std::vector<int>& shape, const char* caller);}
 }  // namespace mllama

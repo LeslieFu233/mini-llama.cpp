@@ -3,6 +3,22 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
+2026-12-09
+----------
+**Done**
+- 完成矩阵乘法的多线程卸载，neon优化，输出中各变量计算独立可并行，只会共享读输入张量和权重张量而不存在冲突写因此可并行
+- 理解多轮对话中radix前缀树的作用，匹配历史对话token中的相同前缀部分，并复用相同前缀的kvcache避免重算，如果不匹配该历史，每轮对话需要刷新kvcache而无法复用
+- 多线程及neon优化能提升3~4倍左右的token生成速度，release编译可提升速度
+- 目前prefill阶段是串行执行decode，理论上说，prefill应是多维输入向量矩阵乘，而非linear，并行度更高计算更快，计划暂不优化，利用cuda提升生成速度后再进行优化
+
+```
+./build/mini_llama -p "你好" -n 64 --temperature 0.7 --top-k 40 --bench
+GGUF config: vocab=151936 dim=896 layers=24 heads=14 kv_heads=2 head_dim=64 hidden_dim=4864 max_seq_len=32768
+GGUF model loaded successfully from models/qwen2/Qwen2-0.5B-Instruct-Q8_0.gguf
+你好！有什么我可以帮助你的吗？
+benchmark: prefill=8249.03 ms (20 tok, 2.42 tok/s), decode=3282.86 ms (8 tok, 2.44 tok/s)
+```
+
 2026-12-08
 ----------
 **Done**
