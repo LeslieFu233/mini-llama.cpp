@@ -11,9 +11,6 @@ uint16_t floatToHalf(float f);
 // Quantize / dequantize (Q8_0)
 // ---------------------------------------------------------------------------
 std::vector<BlockQ80> quantizeToQ80(const Tensor& src);
-
-// Dequantize Q8_0 blocks back to F32 tensor.
-// `shape` must match the original source tensor shape.
 Tensor dequantizeFromQ80(const std::vector<BlockQ80>& blocks, const std::vector<int>& shape);
 void getBlockSizeFromQ80(const QuantizedTensor& q, int& row_size, int& n_rows, int& row_blocks);
 // ---------------------------------------------------------------------------

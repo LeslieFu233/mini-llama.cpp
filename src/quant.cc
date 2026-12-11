@@ -101,6 +101,7 @@ uint16_t floatToHalf(float f) {
 }
 
 }  // namespace detail
+
 std::vector<BlockQ80> quantizeToQ80(const Tensor& src) {
     if (src.totalShapeNum() == 0) {
         return {};

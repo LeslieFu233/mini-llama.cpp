@@ -3,6 +3,13 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
+2026-12-10
+----------
+**Done**
+- 引入 cmake cuda 编译选项并通过 target_compile_definitions 传导到cpp宏
+- 实现 cuda_runtime 相关逻辑，设计RAII原则的cuda内存封装类（CudaDeviceBuffer），并实现stub风格检查，在宏不支持cuda时抛出异常，实现内存的分配,释放，双向复制（表现为upload和download）方法
+- 设计RAII原则的 cuda tensor 封装类（data为CudaDeviceBuffer）
+
 2026-12-09
 ----------
 **Done**

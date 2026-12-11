@@ -11,5 +11,13 @@ size_t checkedNumel(const std::vector<int>& shape, const char* caller);
 std::string shapeToString(const std::vector<int>& shape);
 // 抛 cuda 未编译异常
 std::runtime_error cudaNotBuiltError();
+
+template <typename T>
+T ceilSize(T total, T base) {
+    if (base == 0) {
+        return 0;
+    }
+    return static_cast<size_t>((total + base - 1) / base);
+}
 }  // namespace detail
 }  // namespace mllama

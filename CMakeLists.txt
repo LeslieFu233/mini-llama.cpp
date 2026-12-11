@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+option(MLLAMA_ENABLE_CUDA "Build the CUDA backend" ON)
 # 自动收集源码
 file(
     GLOB ML_SOURCES CONFIGURE_DEPENDS
@@ -23,7 +24,6 @@ add_library(mllama_core OBJECT ${ML_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc/utf8proc.c
 )
 
-option(MLLAMA_ENABLE_CUDA "Build the CUDA backend" ON)
 if(MLLAMA_ENABLE_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
