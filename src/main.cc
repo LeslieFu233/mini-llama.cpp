@@ -221,6 +221,22 @@ void dumpTokens(const std::vector<int>& tokens, const std::string& path) {
     }
 }
 
+// cuda
+
+bool prepareCudaWeightsOrPrint(MllamaModel& model,
+                                      const BackendConfig& config) {
+  if (config.kind != BackendKind::kCuda) {
+    return true;
+  }
+  try {
+    uploadModelWeightsToCuda(model, config.device_id);
+    return true;
+  } catch (const std::exception& e) {
+    std::cerr << "CUDA weight upload failed: " << e.what() << "\n";
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Generate mode (generate once)
 // ---------------------------------------------------------------------------

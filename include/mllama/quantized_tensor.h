@@ -19,7 +19,8 @@ enum class QuantType {
 // Each block covers 32 elements.
 // ---------------------------------------------------------------------------
 constexpr int kQ80BlockSize = 32;
-
+#define Q80_BLOCK_SIZE_BIT (5)
+#define Q80_BLOCK_SIZE_MASK (31)
 struct BlockQ80 {
     uint16_t d;     // FP16 delta (scale)
     int8_t qs[32];  // quantized values

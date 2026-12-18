@@ -3,6 +3,13 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
+2026-12-14
+----------
+**Done**
+- 完善模型上传cuda显存的逻辑，简化上传函数，按照原始Tensor和QuantizedTensor类型进行分流，量化向量根据type类别自行检查边界并进行cuda相关配置
+- 抽取工具函数到utils.h,utils.cc中，如cudaNotBuildError异常抛出，张量维度检查等，避免重复编码
+- 配置cuda编译环境及clangd环境，调试Q8_0权重矩阵乘法内核
+
 2026-12-10
 ----------
 **Done**

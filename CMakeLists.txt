@@ -20,8 +20,14 @@ file(
 # main.cc 含 main()，单独编成可执行文件，避免混进库里和测试的 gtest_main 冲突
 list(REMOVE_ITEM ML_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cc)
 
+
 add_library(mllama_core OBJECT ${ML_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc/utf8proc.c
+)
+
+target_include_directories(mllama_core PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc>
 )
 
 if(MLLAMA_ENABLE_CUDA)
@@ -30,16 +36,12 @@ if(MLLAMA_ENABLE_CUDA)
     if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
         set(CMAKE_CUDA_ARCHITECTURES native)   # 构建机没 GPU 时改成显式列表，如 80;90
     endif()
-    # target_sources(mllama_core PRIVATE src/cuda/cuda_backend.cu)   # 真实现
+    target_sources(mllama_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_quant.cu)   # 真实现
     target_compile_definitions(mllama_core PUBLIC MLLAMA_WITH_CUDA)
     target_link_libraries(mllama_core PUBLIC CUDA::cudart CUDA::cublas)
     set_target_properties(mllama_core PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 endif()
 
-target_include_directories(mllama_core PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc>
-)
 
 foreach(lib_type STATIC SHARED)
     add_library(mllama_${lib_type} ${lib_type}

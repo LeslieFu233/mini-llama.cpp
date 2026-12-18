@@ -1,4 +1,4 @@
-# ═══════════ .clangd —— C/C++ 与 CUDA 共用 (clangd 22.x 实测通过) ═══════════
+# ═══════════ .clangd —— C/C++ 与 CUDA 共用 (clangd 22.x) ═══════════
 # 文档: https://clangd.llvm.org/config
 # · 片段用 --- 分隔; If 必须在片段顶层; PathMatch 是整串匹配的正则
 
@@ -9,14 +9,12 @@ Diagnostics:
 Index:
   Background: Build        # 后台索引整个项目 (跨文件跳转、查找引用)
 
-CompileFlags:
-  # 有 compile_commands.json 时 -I/-std 自动带上; 没有编译数据库时才手动加:
-  # Add:
-  #   - -Iinclude
-  #   - -Ithird_party
-  #   - -std=c++17          # 会覆盖编译数据库里的 -std, 慎用
+# 有 compile_commands.json 时 -I/-std 自动带上; 无编译库时才手动 Add:
+# CompileFlags:
+#   Add: [-Iinclude, -Ithird_party]
 ---
 # ---------- 2) CUDA 文件 (*.cu / *.cuh) ----------
+# 注意: If 必须放在本片段顶层, 所以 CUDA 的覆盖项单独成段, 不要和上面的通用段混在一起
 If:
   PathMatch: .*\.cuh?
 CompileFlags:
@@ -24,7 +22,7 @@ CompileFlags:
     - -x
     - cuda                                # .cuh 不会被自动识别为 CUDA, 需显式指定
     - --cuda-path=/usr/local/cuda          # <<< 改成实际 CUDA toolkit 路径
-    - --cuda-gpu-arch=sm_87                # <<< 改成实际 GPU 架构
+    - --cuda-gpu-arch=sm_87                # <<< 改成实际 GPU 架构 (clangd 22 支持 sm_87)
     - -Xclang=-fcuda-allow-variadic-functions
     - -ferror-limit=0
   Remove:
