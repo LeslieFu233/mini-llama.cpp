@@ -37,11 +37,11 @@ std::string shapeToString(const std::vector<int>& shape) {
 #ifdef MLLAMA_WITH_CUDA
 void checkCudaError(cudaError_t err, const char* expr) {
     if (err != cudaSuccess) {
-        throw std::runtime_error("CUDA quant error in " + std::string(expr) + ": " + cudaGetErrorString(err));
+        throw std::runtime_error("CUDA error in " + std::string(expr) + ": " + cudaGetErrorString(err));
     }
 }
 void checkLastKernel(const char* name) {
-  checkCudaError(cudaGetLastError(), name);
+    checkCudaError(cudaGetLastError(), name);
 }
 #endif
 

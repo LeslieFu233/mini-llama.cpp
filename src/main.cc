@@ -223,8 +223,7 @@ void dumpTokens(const std::vector<int>& tokens, const std::string& path) {
 
 // cuda
 
-bool prepareCudaWeightsOrPrint(MllamaModel& model,
-                                      const BackendConfig& config) {
+bool prepareCudaWeightsOrPrint(MllamaModel& model, const BackendConfig& config) {
   if (config.kind != BackendKind::kCuda) {
     return true;
   }

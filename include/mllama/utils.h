@@ -25,6 +25,7 @@ T ceilSize(T total, T base) {
 #include <cuda_runtime_api.h>
 void checkCudaError(cudaError_t err, const char* expr);
 void checkLastKernel(const char* name);
+constexpr unsigned int kThreadsPerBlock = 256;
 #endif
 
 }  // namespace detail

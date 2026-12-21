@@ -23,7 +23,9 @@ AllowShortBlocksOnASingleLine: Never
 AllowShortCaseLabelsOnASingleLine: false
 AllowShortFunctionsOnASingleLine: Inline
 
-BreakBeforeBraces: Attach
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
 
 PointerAlignment: Left
 DerivePointerAlignment: true
@@ -49,3 +51,10 @@ SortUsingDeclarations: true
 ReflowComments: true
 FixNamespaceComments: true
 AlignTrailingComments: true
+
+# ---- 函数声明 / 定义的参数格式 ----
+# 参数放不下时, 每个参数独占一行, 右括号也独占一行
+BinPackParameters: false
+BinPackArguments: false
+AllowAllParametersOfDeclarationOnNextLine: true
+AlignAfterOpenBracket: AlwaysBreak

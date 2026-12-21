@@ -4,8 +4,6 @@
 
 namespace mllama {
 
-bool cudaQuantBuilt();
-
 Tensor cudaQ80Linear(const Tensor& x, const std::vector<BlockQ80>& weight, const std::vector<int>& weight_shape,
                      const Tensor* bias = nullptr, int device_id = 0);
 

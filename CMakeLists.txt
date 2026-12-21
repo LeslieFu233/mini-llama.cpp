@@ -20,6 +20,14 @@ file(
 # main.cc 含 main()，单独编成可执行文件，避免混进库里和测试的 gtest_main 冲突
 list(REMOVE_ITEM ML_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cc)
 
+if(MLLAMA_ENABLE_CUDA)
+    cmake_policy(SET CMP0104 NEW)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES "87")   # 构建机没 GPU 时改成显式列表，如 80;90
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+endif()
 
 add_library(mllama_core OBJECT ${ML_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/utf8proc/utf8proc.c
@@ -31,24 +39,19 @@ target_include_directories(mllama_core PUBLIC
 )
 
 if(MLLAMA_ENABLE_CUDA)
-    enable_language(CUDA)
-    find_package(CUDAToolkit REQUIRED)
-    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-        set(CMAKE_CUDA_ARCHITECTURES native)   # 构建机没 GPU 时改成显式列表，如 80;90
-    endif()
-    target_sources(mllama_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_quant.cu)   # 真实现
+    target_sources(
+        mllama_core PRIVATE 
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_quant.cu
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_ops.cu
+    )
     target_compile_definitions(mllama_core PUBLIC MLLAMA_WITH_CUDA)
     target_link_libraries(mllama_core PUBLIC CUDA::cudart CUDA::cublas)
     set_target_properties(mllama_core PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 endif()
 
-
 foreach(lib_type STATIC SHARED)
     add_library(mllama_${lib_type} ${lib_type}
         $<TARGET_OBJECTS:mllama_core>
-    )
-    target_include_directories(mllama_${lib_type} PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     )
     set_target_properties(mllama_${lib_type} PROPERTIES
         OUTPUT_NAME mllama
@@ -126,6 +129,12 @@ add_executable(cuda_runtime_test tests/cuda_runtime_test.cc)
 target_link_libraries(cuda_runtime_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
 target_compile_options(cuda_runtime_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(cuda_runtime_test)
+
+# CUDA Q8_0 矩阵乘测试：tests/cuda_quant_test.cc
+add_executable(cuda_quant_test tests/cuda_quant_test.cc)
+target_link_libraries(cuda_quant_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(cuda_quant_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(cuda_quant_test)
 
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)

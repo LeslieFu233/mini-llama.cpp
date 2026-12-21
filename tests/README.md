@@ -7,7 +7,7 @@
 |---|---|
 | 测试框架 | GoogleTest（`libgtest-dev`），驱动方式 `ctest` |
 | 语言标准 | C++17 |
-| 用例总数 | **217**（10 个测试可执行文件） |
+| 用例总数 | **227**（11 个测试可执行文件） |
 | 被测代码 | `include/mllama/`、`src/`（测试代码不修改被测代码） |
 
 ## 1. 被测对象与测试文件映射
@@ -24,6 +24,7 @@
 | `tests/forward_test.cc` | `forward_test` | `forwardToken`、`forwardBatch` 推理链路 | `include/mllama/forward.h`、`src/forward.cc` | 20 |
 | `tests/quant_test.cc` | `quant_test` | Q8_0 量化/反量化、fp16 标度转换 | `include/mllama/quant.h`、`src/quant.cc` | 23 |
 | `tests/cuda_runtime_test.cc` | `cuda_runtime_test` | CUDA 运行时封装与 CudaDeviceBuffer | `include/mllama/cuda/cuda_runtime.h`、`src/cuda/cuda_runtime.cc` | 35 |
+| `tests/cuda_quant_test.cc` | `cuda_quant_test` | CUDA Q8_0 矩阵乘三入口 | `src/cuda/cuda_quant.cc`、`src/cuda/cuda_quant.cu` | 10 |
 
 ## 2. 测试环境与运行方法
 
@@ -387,6 +388,27 @@ C 有 GPU——验证正向语义。无 GPU 时正向用例 `GTEST_SKIP` 并注�
 | 34 | CudaBufferTest.ResetReallocatesAcrossSizes | 大小重分配序列 | M5 | 状态正确（GPU） |
 | 35 | CudaBufferTest.MovedFromBufferIsReusable | 移动后源可复用 | M7 | 重新分配成功（GPU） |
 
+### 4.11 cuda_quant Q8_0 矩阵乘（cuda_quant_test.cc，10 项）
+
+**三步测试思路**（教学型用例，注释讲"为什么这么测"）：① 先写独立的 CPU 参考实现
+（oracle，double 累加、与被测代码零共享）并用 CPU linear 自检它可信；
+② GPU 输出 ≈ oracle（容差 1e-4：warp 规约顺序不同，浮点加法不结合）；
+③ 契约与错误路径（断言错误信息**内容**以定位错误层次）。无 GPU 时正向用例
+GTEST_SKIP 并注明根因；校验类用例在任何环境真实执行。
+
+| # | 用例 | 测试项 | 方法 | 预期结果 |
+|---|---|---|---|---|
+| 1 | CudaQuantReferenceTest.ReferenceAgreesWithCpuLinear | oracle 自检 | M2 | 与 CPU linear 一致 1e-5 |
+| 2 | CudaQuantTest.TinyHandComputedCase | 手算 2×2（含量化损失容差） | M1 | [1.0, 1.75] ±0.02 |
+| 3 | CudaQuantTest.GpuMatchesCpuReference | 批量+尾块核心正确性 | M2 | 逐元素 1e-4 |
+| 4 | CudaQuantTest.BiasIsAdded | bias 语义（差分断言） | M4 | 差 == bias |
+| 5 | CudaQuantTest.OneDAndSingleRowAgree | 1D ≡ [1,in] 入口等价 | M4 | 逐位一致 |
+| 6 | CudaQuantTest.DeviceWeightMatchesHostWeight | 显存权重 ≡ 内存权重 | M4 | 逐位一致 |
+| 7 | CudaQuantTest.DeviceInputMatchesHostInput | 全 GPU 路径 ≡ host 路径 | M4 | 逐位一致 |
+| 8 | CudaQuantContractTest.ThrowsOnBadShapeAndBlockCount | 形状/块数校验 | M3 | 消息含 "dimension mismatch"/"block count mismatch" |
+| 9 | CudaQuantContractTest.ThrowsOnNullDeviceWeight | 空指针防御 | M3 | 消息含 "null" |
+| 10 | CudaQuantContractTest.StubOrDriverErrorsAreClean | stub/无驱动防御 | M3 | 异常而非崩溃、结果有限 |
+
 ## 5. 命名与组织规范
 
 - **测试文件**：`tests/<模块>_test.cc`，与被测实现文件一一对应（`normalize_test.cc` 覆盖 rmsNorm+softmax 两个同文件算子）。
@@ -396,7 +418,8 @@ C 有 GPU——验证正向语义。无 GPU 时正向用例 `GTEST_SKIP` 并注�
   `Mode`（分发与模式）/ `Greedy`（贪心语义）/ `TopK`（采样主路径）/ `Random`（随机契约）/
   `Insert`（结构插入）/ `Token`（单步推理）/ `Batch`（批推理）/ `Model`（模型级契约）/
   `Half`（浮点转换）/ `RoundTrip`（量化往返精度）/ `Size`（尺寸布局）/ `Edge`（退化与超范围）/
-  `Stub`（防御契约）/ `Device`（设备查询）/ `Format`（格式化）/ `Memcpy`（拷贝语义）/ `Buffer`（RAII 缓冲）。
+  `Stub`（防御契约）/ `Device`（设备查询）/ `Format`（格式化）/ `Memcpy`（拷贝语义）/ `Buffer`（RAII 缓冲）/
+  `Reference`（参考实现自检）。
 - **用例名**：PascalCase，动宾或性质描述（如 `ThrowsOnShapeMismatch`、`IsShiftInvariant`）。
 - **同名套件约定**：`OpsModeTest` 在 matmul/linear 两个二进制中各自成立（gtest 套件名在进程内唯一即可）。
 - **helper**：`makeXxx`（构造）、`referenceXxx`（oracle）、`expectXxx`（断言），放各文件匿名命名空间，不跨文件共享。
@@ -421,6 +444,9 @@ C 有 GPU——验证正向语义。无 GPU 时正向用例 `GTEST_SKIP` 并注�
 | D10 `upload`/`download` 0 字节不一致：先 `cudaSetDeviceId` 再拷贝，空 buffer 上 0 字节操作也抛异常（`cudaMemcpyBytes` 自身约定 0 字节 no-op） | `CudaBufferTest.UploadDownloadZeroBytesIsNoop` | `src/cuda/cuda_runtime.cc:206-220` | 0 字节直接返回 |
 | D11 `reset()`/`deviceId()` 语义不一致：空 buffer 上 `reset()` 提前返回不清 `device_id_`，与 `reset(0,id)` 的保留语义纠缠 | `CudaBufferTest.ResetClearsStateIncludingDeviceId` | `src/cuda/cuda_runtime.cc:183-192` | `reset()` 无条件回到默认态 |
 | D12 d 落在 fp16 非正规区间时 scale 向下舍入（步长 5.96e-8 可偏小 ~38%）→ 峰值元素 `x/id > 127` 被钳位 → 误差达 ~40·(d/2) | `QuantEdgeTest.SubnormalScaleBlockStillWorks` | `src/quant.cc` scale 存储处 | scale 向上取整到可表示的 fp16（保证 `max|x| <= 127*stored_d`） |
+| D13 host 输入路径把**主机指针**传进 kernel（`x.data.data()`/`y.data.data()`），`x_dev`/`y_dev` 白建；kernel 解引用主机地址 → illegal memory access，且 `y_dev.download` 用未初始化设备缓冲覆盖输出 | `CudaQuantTest` 数值类 6 项（GPU 上必红） | `src/cuda/cuda_quant.cu:196-198` | kernel 参数改传 `x_dev.data()`/`y_dev.data()` |
+| D14 Q40/Q41 的 CUDA 实现缺失：`cuda_quant.cu` 只有 Q80 kernel，6 个 Q40/Q41 函数在 CUDA 构建下无定义 | （调用即链接失败；测试刻意不触碰） | `src/cuda/cuda_quant.cc:40-100` | 补 kernel 或 stub 化 |
+| D15 `cudaQuantBuilt()` 只有声明没有定义（调用即链接失败） | 测试改用 `cudaRuntimeBuilt()` 规避 | `include/mllama/cuda/cuda_quant.h:7` | 仿 `cudaRuntimeBuilt` 补定义 |
 
 > 状态更新（2026-12-08）：D1（rmsNormDispatch 签名）、D2（softmax `std::max` UB，
 > 已改为手写求 max 循环）、D3（swiGlu 符号）、D4（sampleTopK max_logit 溢出）均已修复
@@ -437,6 +463,11 @@ C 有 GPU——验证正向语义。无 GPU 时正向用例 `GTEST_SKIP` 并注�
 > （模式一致性用例保留，为 threaded/SIMD 实现护航）；D4（截断取整）已修复、
 > D9 已由用户修复；新发现 D12。当前 217 项 **212 绿 5 红**（quant 3：EmptyTensor /
 > SubnormalScale(D12) / HugeValues(D8)；cuda 2：D10/D11）。
+>
+> 状态更新（2026-12-21）：新发现 D13~D15（cuda_quant）。D8a 已修复。当前 227 项
+> **223 绿 4 红**（SubnormalScale=D12、HugeValues=D8b、ResetClears=D11、
+> UploadDownloadZeroBytes=D10）；D13 会在有 GPU 的机器上让 CudaQuantTest 数值类
+> 6 项变红（本机无 GPU 按设计 skip），修好 D13 前勿在 GPU 上跑基线。
 
 **代码审查遗留项（无红用例，待设计决策/文档化）**：
 

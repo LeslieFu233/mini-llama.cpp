@@ -169,7 +169,7 @@ struct QuantizedTensor {
     void assertShape(const std::vector<int>& expected, const char* caller) const {
         if (shape != expected) {
             throw std::runtime_error(std::string(caller) + ": shape mismatch, expected " +
-                                     QuantizedTensor{QuantType::kF32, expected}.shapeStringShort() + ", got " +
+                                     detail::shapeToString(expected) + ", got " +
                                      shapeStringShort());
         }
     }

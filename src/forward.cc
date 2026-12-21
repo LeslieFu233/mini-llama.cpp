@@ -1,6 +1,8 @@
 #include "mllama/forward.h"
 
 #include <stdexcept>
+
+#include "mllama/cuda/cuda_quant.h"
 namespace mllama {
 namespace detail {
 void validateForwardInputs(const MllamaContext& ctx, const MllamaModel& model, int token) {
@@ -37,10 +39,11 @@ Tensor forwardRmsNorm(const MllamaModel& model, const Tensor& x, const Tensor& w
 Tensor forwardLinear(const MllamaModel& model, const std::string& name, const Tensor& x,
                      const QuantizedTensor& weight) {
     if (!model.cuda_weights) {
-        return linear(x, weight);
+        // return linear(x, weight);
+         if(weight.type==QuantType::kQ80) return cudaQ80Linear(x, weight.q8_0_data, weight.shape);
+         else return linear(x, weight);
     }
-    // TODO(LeslieFu): 实现cuda逻辑
-    return {};
+    return cudaQ80Linear(x, weight.q8_0_data, weight.shape);
 }
 
 Tensor addOptionalBias(const Tensor& x, const Tensor& bias, const char* caller) {
