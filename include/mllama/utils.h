@@ -10,8 +10,6 @@ namespace detail {
 size_t checkedNumel(const std::vector<int>& shape, const char* caller);
 // 将shape转成string，方便日志排查
 std::string shapeToString(const std::vector<int>& shape);
-// 抛 cuda 未编译异常
-std::runtime_error cudaNotBuiltError();
 
 template <typename T>
 T ceilSize(T total, T base) {
@@ -20,13 +18,6 @@ T ceilSize(T total, T base) {
     }
     return static_cast<size_t>((total + base - 1) / base);
 }
-
-#ifdef MLLAMA_WITH_CUDA
-#include <cuda_runtime_api.h>
-void checkCudaError(cudaError_t err, const char* expr);
-void checkLastKernel(const char* name);
-constexpr unsigned int kThreadsPerBlock = 256;
-#endif
 
 }  // namespace detail
 

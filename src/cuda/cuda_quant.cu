@@ -18,12 +18,13 @@
 #include "mllama/ops.h"
 namespace mllama {
 namespace detail {
+constexpr unsigned int kThreadsPerBlock = 256;
+
 __device__ float halfBitsToFloat(uint16_t bits) {
     __half_raw raw;
     raw.x = bits;
     return __half2float(raw);
 }
-
 
 // kernels
 template <unsigned int BlockThreads>
@@ -162,7 +163,7 @@ CudaTensor cudaQ80LinearWithDeviceInput(
         out_features, 
         blocks_per_row
     );
-    checkLastKernel("q80LinearKernel");
+    cuda::checkLastKernel("q80LinearKernel");
     return y;
 }
 
@@ -201,7 +202,7 @@ Tensor cudaQ80LinearWithDevicePointer(
         out_features, 
         blocks_per_row
     );
-    checkLastKernel("q80LinearKernel");
+    cuda::checkLastKernel("q80LinearKernel");
 
     y_dev.download(y.data.data(), y.totalShapeNum() * sizeof(float));
     if (bias != nullptr) {

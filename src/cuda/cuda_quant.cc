@@ -13,7 +13,7 @@ Tensor cudaQ80Linear(const Tensor& x, const std::vector<BlockQ80>& weight, const
     (void)weight_shape;
     (void)bias;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 Tensor cudaQ80LinearDeviceWeight(const Tensor& x, const void* q8_0_device, size_t q8_0_block_count,
@@ -24,7 +24,7 @@ Tensor cudaQ80LinearDeviceWeight(const Tensor& x, const void* q8_0_device, size_
     (void)weight_shape;
     (void)bias;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 CudaTensor cudaQ80LinearDeviceInput(const CudaTensor& x, const void* q8_0_device, size_t q8_0_block_count,
@@ -34,7 +34,7 @@ CudaTensor cudaQ80LinearDeviceInput(const CudaTensor& x, const void* q8_0_device
     (void)q8_0_block_count;
     (void)weight_shape;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 Tensor cudaQ40Linear(const Tensor& x, const std::vector<BlockQ40>& weight, const std::vector<int>& weight_shape,
@@ -44,7 +44,7 @@ Tensor cudaQ40Linear(const Tensor& x, const std::vector<BlockQ40>& weight, const
     (void)weight_shape;
     (void)bias;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 Tensor cudaQ40LinearDeviceWeight(const Tensor& x, const void* q4_0_device, size_t q4_0_block_count,
@@ -55,7 +55,7 @@ Tensor cudaQ40LinearDeviceWeight(const Tensor& x, const void* q4_0_device, size_
     (void)weight_shape;
     (void)bias;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 CudaTensor cudaQ40LinearDeviceInput(const CudaTensor& x, const void* q4_0_device, size_t q4_0_block_count,
@@ -65,7 +65,7 @@ CudaTensor cudaQ40LinearDeviceInput(const CudaTensor& x, const void* q4_0_device
     (void)q4_0_block_count;
     (void)weight_shape;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 Tensor cudaQ41Linear(const Tensor& x, const std::vector<BlockQ41>& weight, const std::vector<int>& weight_shape,
@@ -75,7 +75,7 @@ Tensor cudaQ41Linear(const Tensor& x, const std::vector<BlockQ41>& weight, const
     (void)weight_shape;
     (void)bias;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 Tensor cudaQ41LinearDeviceWeight(const Tensor& x, const void* q4_1_device, size_t q4_1_block_count,
@@ -86,7 +86,7 @@ Tensor cudaQ41LinearDeviceWeight(const Tensor& x, const void* q4_1_device, size_
     (void)weight_shape;
     (void)bias;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 CudaTensor cudaQ41LinearDeviceInput(const CudaTensor& x, const void* q4_1_device, size_t q4_1_block_count,
@@ -96,7 +96,7 @@ CudaTensor cudaQ41LinearDeviceInput(const CudaTensor& x, const void* q4_1_device
     (void)q4_1_block_count;
     (void)weight_shape;
     (void)device_id;
-    throw detail::cudaNotBuiltError();
+    throw cudaNotBuiltError();
 }
 
 #endif

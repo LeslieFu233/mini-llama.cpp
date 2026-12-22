@@ -1,7 +1,7 @@
 // tests/cuda_runtime_test.cc —— mllama CUDA 运行时（cuda/cuda_runtime.h、cuda_runtime.cc）
 // 的 gtest 用例。目标是检出问题：系统性覆盖全部函数，不挑输入。
 //
-// 被测接口：cudaRuntimeBuilt / cudaDeviceCount / cudaSetDeviceId / cudaGetDeviceInfo /
+// 被测接口：cudaRuntimeBuilt / cudaDeviceCount / cudaSetDevice / cudaGetDeviceInfo /
 // cudaFormatDeviceInfo / cudaMallocBytes / cudaFreeBytes / cudaMemcpyBytes /
 // CudaDeviceBuffer（构造、移动、reset、upload、download、访问器、析构）。
 //
@@ -91,7 +91,7 @@ TEST(CudaStubTest, AllRuntimeFunctionsThrowNotBuilt) {
     }
     // 头文件契约：CUDA 宏未开启时"运行会出错"——所有运行函数必须抛异常
     EXPECT_THROW(cudaDeviceCount(), std::runtime_error);
-    EXPECT_THROW(cudaSetDeviceId(0), std::runtime_error);
+    EXPECT_THROW(cudaSetDevice(0), std::runtime_error);
     EXPECT_THROW(cudaGetDeviceInfo(0), std::runtime_error);
     EXPECT_THROW(cudaMallocBytes(64), std::runtime_error);
     EXPECT_THROW(cudaFreeBytes(nullptr), std::runtime_error);  // 含 nullptr/0 字节
@@ -144,9 +144,9 @@ TEST(CudaDeviceTest, SetDeviceIdRejectsInvalidIds) {
     if (!env().driver_usable) {
         GTEST_SKIP() << skipReason();
     }
-    EXPECT_THROW(cudaSetDeviceId(-1), std::runtime_error);
-    EXPECT_THROW(cudaSetDeviceId(env().device_count), std::runtime_error);
-    EXPECT_NO_THROW(cudaSetDeviceId(0));
+    EXPECT_THROW(cudaSetDevice(-1), std::runtime_error);
+    EXPECT_THROW(cudaSetDevice(env().device_count), std::runtime_error);
+    EXPECT_NO_THROW(cudaSetDevice(0));
 }
 
 TEST(CudaDeviceTest, GetDeviceInfoFieldsAreSane) {

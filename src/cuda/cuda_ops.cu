@@ -9,10 +9,19 @@ namespace detail{
 // device 函数
 // wrap内部规约
 template<typename T>
-__device__ __forceinline__ T warpReduceSum(T v) {
+__device__ __forceinline__ T warpReduceSum(T v, unsigned mask = 0xffffffffu) {
     #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
-        v += __shfl_xor_sync(0xffffffffu, v, off);
+        v += __shfl_xor_sync(mask, v, off);
+    }
+    return v;
+}
+
+template<typename T>
+__device__ __forceinline__ T warpMaxMask(T v, unsigned mask = 0xffffffffu) {
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        v = fmaxf(v, __shfl_xor_sync(mask, v, off));
     }
     return v;
 }
@@ -115,8 +124,9 @@ __global__ void rmsNormKernel(const float* x, const float* weight, float* y, int
     __shared__ float s[32];
     __shared__ float scale;
     int lane = tid & 31, wid = tid >> 5;
-    if (lane == 0)
+    if (lane == 0) {
         s[wid] = acc;
+    }
     __syncthreads();
     if (wid == 0) {
         acc = (lane < (blockDim.x >> 5)) ? s[lane] : 0.0f;
@@ -239,6 +249,99 @@ __global__ void reduceSquareSumKernel(const float* __restrict__ x, float* __rest
             atomicAdd(sum, acc);
         }
     }
+}
+
+/**
+* 只执行一次，根据 max_seq 和 base, head_dim提前计算出所有pos和维度的角度.所以性能相对要求没那么高
+* 正弦与余弦表分别占用 : float(4B) * max_seq * head_num/2
+* gridDim.x = max_seq
+* blockDim.x = head_dim/2
+*/
+__global__ void generateRopeTableKernel(float* cos_table, float* sin_table, int max_seq, int head_dim, float base) 
+{
+    int pos = blockIdx.x;
+    int i = threadIdx.x;
+    int half = head_dim >> 1;
+    if (pos >= max_seq || i >= half) {
+        return;
+    }
+
+    float theta = powf(base, -2.0f * (float)i / (float)head_dim);
+    float ang = (float)pos * theta;
+    cos_table[pos * half + i] = cosf(ang);
+    sin_table[pos * half + i] = sinf(ang);
+}
+
+/**
+* gridDim = (n_seq, n_heads)
+* blockDim = (head_dim/2)
+*/
+__global__ void ropeNormalKernel(
+    float* __restrict__ x, // [n_seq, n_heads, head_dim]
+    const float* __restrict__ cos_table,   // [max_seq, head_dim/2]
+    const float* __restrict__ sin_table,   // [max_seq, head_dim/2]
+    int seq_len, 
+    int n_heads, 
+    int head_dim
+)
+{
+    int pos = blockIdx.x;   // token 位置
+    int head = blockIdx.y;  // 第几个 head
+    int i = threadIdx.x;    // 第几对 (0..head_dim/2-1)
+
+    if (pos >= seq_len) {
+        return;
+    }
+    int half = head_dim >> 1;
+    if (i >= half) {
+        return;
+    }
+
+    float c = cos_table[pos * half + i];
+    float s = sin_table[pos * half + i];
+
+    // 处理 q 和 k 对应位置（q/k 形状 [head_dim]）
+    int64_t x_i = (int64_t)pos * n_heads * head_dim + (int64_t)head * head_dim + 2 * (int64_t)i;
+    float x0 = x[x_i];
+    float x1 = x[x_i + 1];
+    x[x_i] = x0 * c - x1 * s;
+    x[x_i + 1] = x0 * s + x1 * c;
+}
+
+/**
+* gridDim = (n_seq, n_heads)
+* blockDim = (head_dim/2)
+*/
+__global__ void ropeNeoxKernel(
+    float* __restrict__ x, // [n_seq, n_heads, head_dim]
+    const float* __restrict__ cos_table,   // [max_seq, head_dim/2]
+    const float* __restrict__ sin_table,   // [max_seq, head_dim/2]
+    int seq_len, 
+    int n_heads, 
+    int head_dim
+)
+{
+    int pos = blockIdx.x;   // token 位置
+    int head = blockIdx.y;  // 第几个 head
+    int i = threadIdx.x;    // 第几对 (0..head_dim/2-1)
+
+    if (pos >= seq_len) {
+        return;
+    }
+    int half = head_dim >> 1;
+    if (i >= half) {
+        return;
+    }
+
+    float c = cos_table[pos * half + i];
+    float s = sin_table[pos * half + i];
+
+    // 处理 q 和 k 对应位置（q/k 形状 [head_dim]）
+    int64_t x_i = (int64_t)pos * n_heads * head_dim + (int64_t)head * head_dim + (int64_t)i;
+    float x0 = x[x_i];
+    float x1 = x[x_i + half];
+    x[x_i] = x0 * c - x1 * s;
+    x[x_i + half] = x0 * s + x1 * c;
 }
 } // namespace detail
 } // namespace mllama

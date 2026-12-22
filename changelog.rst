@@ -3,6 +3,15 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
+2026-12-21
+----------
+**Done**
+- 编写Q8_0权重矩阵乘法内核
+- 学习 Grid-stride loop 模型，理解其负载均衡思想，让每个线程在循环里以 stride 的方式领取任务，而不是静态地分一段连续区域，保证线程数不够/有余时不会有线程闲着，同时让相邻线程访问相邻数据
+- 学习 float4加载和计算，在使用float4类型加载浮点时，可减少指令和地址计算次数
+- 学习 wrap的访存合并事务，wrap会统计当前指令需要加载的内存，并按照128B大小进行load，比如如果wrap里每个lane都加载连续的float类型变量，wrap会合并成一次load指令(128B=4B*32)
+- 学习 cuda编程中的element-wise和reduce模型，编写sigmoid, rmsnorm, 点积，查表的kernel
+
 2026-12-14
 ----------
 **Done**

@@ -63,7 +63,7 @@ void uploadModelWeightsToCuda(MllamaModel& model, int device_id) {
     if (!model.loaded) {
         throw std::runtime_error("CUDA weight upload requires a loaded model");
     }
-    cudaSetDeviceId(device_id);
+    cudaSetDevice(device_id);
     auto storage = std::make_shared<CudaModelWeights>();
     storage->device_id = device_id;
     detail::uploadF32TensorWeight(*storage, model.token_embedding, "token_embedding", device_id);
