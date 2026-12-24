@@ -70,7 +70,9 @@ private:
 };
 
 #ifdef MLLAMA_WITH_CUDA
+
 namespace cuda {
+
 #include <cuda_runtime_api.h>
 void checkCuda(cudaError_t err, const char* module, const char* label);
 void checkLastKernel(const char* name);
@@ -84,6 +86,10 @@ void checkPositive(T value, const char* module, const char* label)
     }
 }
 }
+
+#ifndef CEIL
+#define CEIL(a, b) ((a + b - 1) / (b))
+#endif
 
 #endif
 }  // namespace mllama

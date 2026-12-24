@@ -28,6 +28,7 @@ Tensor cudaAttentionDecode(
 CudaTensor cudaAttentionDecodeDeviceInput(
     const CudaTensor& q,
     const CudaKvCache& kv_cache,
+    CudaDeviceBuffer& workspace,
     int layer,
     int pos,
     int n_heads,
@@ -37,6 +38,7 @@ CudaTensor cudaAttentionDecodeDeviceInput(
 {
     (void)q;
     (void)kv_cache;
+    (void)workspace;
     (void)layer;
     (void)pos;
     (void)n_heads;
