@@ -3,7 +3,15 @@ Changelog
 
 本文档记录了mini-llama.cpp开发过程，周期为日
 
-2026-12-21
+2026-12-24
+----------
+**Done**
+- 回顾多头注意力的计算过程，设计block切分规则，按照 [q_head, seq_len / n_kv_splits_size] 维度将注意力按照上下文长度进行切分计算，以适应上下文长的场景，分块计算qk局部最大值，局部和和局部注意力值并缓存，最后通过 online-softmax 规约注意力向量（借鉴了split-kv）
+- 实现注意力计算的 cuda 内核，补全各算子的host端调用函数和参数校验
+- 设计cuda运行上下文CudaForwardState，管理kv cache，中间变量存储，rope三角函数表；设计 RAII 风格的 CudaStageScope类，记录作用域首尾的cudaEvent便于后续做host端和device端的耗时统计
+
+
+2026-12-22
 ----------
 **Done**
 - 回顾 rope 旋转向量方法，实现 llama 与 qwen 风格的 rope kernel

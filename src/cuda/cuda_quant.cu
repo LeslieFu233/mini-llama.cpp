@@ -41,8 +41,8 @@ __global__ void q80LinearKernel(
     int blocks_per_row
 ) 
 {
-    const int batch = blockIdx.x;
-    const int kOutId = blockIdx.y;
+    const int batch = blockIdx.y;
+    const int kOutId = blockIdx.x;
     if (batch >= rows || kOutId >= out_features) {
         return;
     }
@@ -140,7 +140,7 @@ void launchQ80Linear(const float* x, const void* weight, float* y, int rows, int
         throw std::runtime_error("CudaQ80Linear: invalid dimensions");
     }
     int blocks_per_row = ceilSize(in_features, kQ80BlockSize);
-    dim3 grid(rows, out_features);
+    dim3 grid(out_features, rows);
     dim3 block(kThreadsPerBlock);
     q80LinearKernel<kThreadsPerBlock><<<grid, block>>>(
         x,
@@ -175,7 +175,7 @@ CudaTensor cudaQ80LinearWithDeviceInput(
     int blocks_per_row = ceilSize(in_features, kQ80BlockSize);
 
     CudaTensor y(input_is_1d ? std::vector<int>{out_features} : std::vector<int>{rows, out_features}, device_id);
-    dim3 grid(rows, out_features);
+    dim3 grid(out_features, rows);
     dim3 block(kThreadsPerBlock);
     q80LinearKernel<kThreadsPerBlock><<<grid, block>>>(
         static_cast<const float*>(x.data()), 
@@ -216,7 +216,7 @@ Tensor cudaQ80LinearWithDevicePointer(
     x_dev.upload(x.data.data(), x.totalShapeNum() * sizeof(float));
 
     dim3 block(kThreadsPerBlock);
-    dim3 grid(rows, out_features);
+    dim3 grid(out_features, rows);
     q80LinearKernel<kThreadsPerBlock><<<grid, block>>>(
         static_cast<const float*>(x_dev.data()), 
         static_cast<const BlockQ80*>(q8_0_device),

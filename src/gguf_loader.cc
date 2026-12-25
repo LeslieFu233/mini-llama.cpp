@@ -451,7 +451,7 @@ MllamaModel loadGgufModel(const std::string& gguf_path) {
         model.lm_head = load_weight("lm_head");
     } else {
         // Copy token_embedding for tied weights
-        model.lm_head = toQuantizedTensor(model.token_embedding);
+        model.lm_head = load_weight("token_embedding");
     }
     detail::validateLoadedShapes(model);
     model.loaded = true;
