@@ -32,6 +32,7 @@ void uploadF32TensorWeight(CudaModelWeights& storage, const Tensor& weight, cons
 
     storage.uploaded_weight_count += 1;
     storage.uploaded_bytes += kBytesNum;
+    storage.weight_index[name] = storage.weights.size();
     storage.weights.push_back(std::move(uploaded));
 }
 
@@ -48,12 +49,13 @@ void uploadQuantizedTensorWeight(CudaModelWeights& storage, const QuantizedTenso
     uploaded.type = weight.type;
     uploaded.linear = true;
     uploaded.shape = weight.shape;
-    uploaded.block_count = 0;
+    uploaded.block_count = weight.numBlocks();
     uploaded.buffer.reset(kBytesNum, device_id);
     uploaded.buffer.upload(weight.getDataPtr(), kBytesNum);
 
     storage.uploaded_weight_count += 1;
     storage.uploaded_bytes += kBytesNum;
+    storage.weight_index[name] = storage.weights.size();
     storage.weights.push_back(std::move(uploaded));
 }
 
@@ -119,6 +121,7 @@ void resetModelCudaRuntimeStats(MllamaModel& model) {
     model.cuda_weights->activation_calls = 0;
     model.cuda_weights->attention_calls = 0;
     model.cuda_weights->attention_cpu_fallbacks = 0;
+    model.cuda_weights->linear_cpu_fallbacks = 0;
     model.cuda_weights->kv_cache_write_bytes = 0;
     model.cuda_weights->kv_cache_read_bytes = 0;
     model.cuda_weights->host_to_device_copies = 0;
@@ -153,6 +156,13 @@ size_t modelCudaAttentionCpuFallbacks(const MllamaModel& model) {
         return 0;
     }
     return model.cuda_weights->attention_cpu_fallbacks;
+}
+
+size_t modelCudaLinearCpuFallbacks(const MllamaModel& model) {
+    if (!model.cuda_weights) {
+        return 0;
+    }
+    return model.cuda_weights->linear_cpu_fallbacks;
 }
 
 size_t modelCudaKvCacheWriteBytes(const MllamaModel& model) {
@@ -195,6 +205,58 @@ size_t modelCudaDeviceToHostBytes(const MllamaModel& model) {
         return 0;
     }
     return model.cuda_weights->device_to_host_bytes;
+}
+
+const CudaUploadedWeight* findModelCudaWeight(const MllamaModel& model, const std::string& name) {
+    if (!model.cuda_weights) {
+        return nullptr;
+    }
+    const auto& index = model.cuda_weights->weight_index;
+    auto it = index.find(name);
+    if (it == index.end()) {
+        return nullptr;
+    }
+    const auto& weights = model.cuda_weights->weights;
+    if (it->second >= weights.size()) {
+        return nullptr;
+    }
+    return &weights[it->second];
+}
+
+void setModelCudaProfileEnabled(MllamaModel& model, bool enabled) {
+    if (!model.cuda_weights) {
+        return;
+    }
+    model.cuda_weights->profile_enabled = enabled;
+    model.cuda_weights->profile.enabled = enabled;
+}
+
+bool modelCudaProfileEnabled(const MllamaModel& model) {
+    if (!model.cuda_weights) {
+        return false;
+    }
+    return model.cuda_weights->profile_enabled;
+}
+
+void resetModelCudaProfile(MllamaModel& model) {
+    if (!model.cuda_weights) {
+        return;
+    }
+    resetCudaProfile(model.cuda_weights->profile);
+}
+
+const CudaProfile* modelCudaProfile(const MllamaModel& model) {
+    if (!model.cuda_weights) {
+        return nullptr;
+    }
+    return &model.cuda_weights->profile;
+}
+
+std::string formatModelCudaProfile(const MllamaModel& model) {
+    if (!model.cuda_weights) {
+        return "cuda profile: no cuda weights";
+    }
+    return formatCudaProfile(model.cuda_weights->profile);
 }
 
 }  // namespace mllama

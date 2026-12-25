@@ -5,6 +5,9 @@
 #include "mllama/tensor.h"
 
 namespace mllama {
+// 按 max_seq_len 预分配 decode attention workspace 所需字节数
+size_t cudaAttentionDecodeWorkspaceSize(int max_seq_len, int n_heads, int head_dim);
+
 Tensor cudaAttentionDecode(
     const Tensor& q,
     const CudaKvCache& kv_cache,

@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 #include "mllama/backend.h"
@@ -305,11 +306,12 @@ int runGenerate(int argc, char** argv) {
         std::cerr << "Invalid --backend value. Supported values: cpu, cuda.\n";
         return 1;
       }
-      else if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc){
-        // TODO(LeslieFu): device
-        std::cerr << "cuda not support yet.\n";
+    } else if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
+      if (!parseIntArg(argv[++i], backend_config.device_id)) {
+        std::cerr << "Invalid --device value. Expected a non-negative integer.\n";
         return 1;
       }
+      backend_config.device_id_set = true;
     } else if (std::strcmp(argv[i], "-h") == 0 ||
                std::strcmp(argv[i], "--help") == 0) {
       printGenerateUsage(argv[0]);
@@ -320,6 +322,7 @@ int runGenerate(int argc, char** argv) {
       return 1;
     }
   }
+  return 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -344,7 +347,25 @@ struct GenParams {
     unsigned int seed = 0;
     bool stream = true;
     bool bench = false;  // 每轮结束打印 prefill/decode 性能
+    bool trace_cuda = false;  // 打印 CUDA 分阶段耗时
+    BackendConfig backend;    // 执行后端（默认 cpu）
 };
+
+void printCudaTrace(const MllamaModel& model, std::ostream& out) {
+    out << formatModelCudaProfile(model) << "\n";
+    if (modelHasCudaWeights(model)) {
+        out << "cuda stats: linear_calls=" << modelCudaLinearCalls(model)
+            << " linear_cpu_fallbacks=" << modelCudaLinearCpuFallbacks(model)
+            << " activation_calls=" << modelCudaActivationCalls(model)
+            << " attention_calls=" << modelCudaAttentionCalls(model)
+            << " kv_write_bytes=" << modelCudaKvCacheWriteBytes(model)
+            << " kv_read_bytes=" << modelCudaKvCacheReadBytes(model)
+            << " h2d_copies=" << modelCudaHostToDeviceCopies(model)
+            << " h2d_bytes=" << modelCudaHostToDeviceBytes(model)
+            << " d2h_copies=" << modelCudaDeviceToHostCopies(model)
+            << " d2h_bytes=" << modelCudaDeviceToHostBytes(model) << "\n";
+    }
+}
 
 // 返回字符串里最后一个完整 UTF-8 字符的末尾字节下标（末尾不完整的多字节序列先不输出）
 size_t utf8CompleteLen(const std::string& s) {
@@ -453,6 +474,9 @@ void printChatUsage(const char* prog) {
               << "  --seed <S>           RNG seed (default 0 = random)\n"
               << "  --no-stream          print the whole reply at once\n"
               << "  --bench              after each turn, print prefill/decode time and tokens/s\n"
+              << "  --backend cpu|cuda   execution backend (default: cpu)\n"
+              << "  --device <n>         CUDA device id for --backend cuda (default: 0)\n"
+              << "  --trace-cuda         print per-stage CUDA timing and copy stats\n"
               << "  -h, --help\n";
 }
 
@@ -466,6 +490,19 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
     if (!tok) {
         std::cerr << "failed to load tokenizer from: " << gguf_path << "\n";
         return 1;
+    }
+    if (!prepareCudaWeightsOrPrint(model, gp.backend)) {
+        return 1;
+    }
+    if (gp.backend.kind == BackendKind::kCuda) {
+        printBackendInfo(gp.backend);
+    }
+    if (gp.trace_cuda) {
+        if (modelHasCudaWeights(model)) {
+            setModelCudaProfileEnabled(model, true);
+        } else {
+            std::cerr << "--trace-cuda requires --backend cuda with available GPU\n";
+        }
     }
 
     PromptBuilder builder;
@@ -481,6 +518,9 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
         std::cout << "\n";
         if (gp.bench) {
             std::cout << bench.format() << "\n";
+        }
+        if (gp.trace_cuda && modelHasCudaWeights(model)) {
+            printCudaTrace(model, std::cout);
         }
         return 0;
     }
@@ -518,6 +558,11 @@ int runGgufChat(const std::string& gguf_path, const GenParams& gp, bool oneshot,
         term.newLine();
         if (gp.bench) {
             term.printMessage(bench.format());
+        }
+        if (gp.trace_cuda && modelHasCudaWeights(model)) {
+            std::ostringstream trace;
+            printCudaTrace(model, trace);
+            term.printMessage(trace.str());
         }
         session.addMessage("assistant", reply);
     }
@@ -561,6 +606,19 @@ int main(int argc, char** argv) {
             gp.stream = false;
         } else if (arg == "--bench") {
             gp.bench = true;
+        } else if (arg == "--trace-cuda") {
+            gp.trace_cuda = true;
+        } else if (arg == "--backend" && i + 1 < argc) {
+            if (!parseBackendArg(argv[++i], gp.backend)) {
+                std::cerr << "Invalid --backend value. Supported values: cpu, cuda.\n";
+                return 1;
+            }
+        } else if (arg == "--device" && i + 1 < argc) {
+            if (!parseIntArg(argv[++i], gp.backend.device_id)) {
+                std::cerr << "Invalid --device value. Expected a non-negative integer.\n";
+                return 1;
+            }
+            gp.backend.device_id_set = true;
         } else if (!arg.empty() && arg[0] != '-' && !gguf_set) {
             gguf_path = arg;
             gguf_set = true;
@@ -571,5 +629,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (!validateBackendOrPrint(gp.backend)) {
+        return 1;
+    }
     return runGgufChat(gguf_path, gp, has_prompt, prompt);
 }

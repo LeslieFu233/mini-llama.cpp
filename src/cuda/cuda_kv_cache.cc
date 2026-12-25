@@ -47,6 +47,14 @@ void CudaKvCache::reset(int n_layers, int max_seq_len, int n_kv_heads, int head_
     elements = cuda::checkMul(elements, static_cast<size_t>(n_kv_heads), moduleName(), "layers * seq * heads");
     elements = cuda::checkMul(elements, static_cast<size_t>(head_dim), moduleName(), "layers * seq * heads * dim");
     size_t bytes_per_cache = cuda::checkMul(elements, sizeof(float), moduleName(), "cache bytes");
+    reset();
+    keys_.reset(bytes_per_cache, device_id);
+    values_.reset(bytes_per_cache, device_id);
+    n_layers_ = n_layers;
+    max_seq_len_ = max_seq_len;
+    n_kv_heads_ = n_kv_heads;
+    head_dim_ = head_dim;
+    device_id_ = device_id;
 #endif
 }
 
@@ -101,13 +109,29 @@ void CudaKvCache::writeDevice(int layer, int pos, const CudaTensor& k, const Cud
     if (k.size() != expected || v.size() != expected) {
         throw std::out_of_range("CudaKvCache::WriteDevice tensor shape does not match cache shape");
     }
+    writeDeviceRaw(layer, pos, k.data(), v.data());
+#endif
+}
+
+void CudaKvCache::writeDeviceRaw(int layer, int pos, const void* k, const void* v) {
+#ifndef MLLAMA_WITH_CUDA
+    (void)layer;
+    (void)pos;
+    (void)k;
+    (void)v;
+    throw cudaNotBuiltError();
+#else
+    validateIndices(layer, pos);
+    if (k == nullptr || v == nullptr) {
+        throw std::runtime_error("CudaKvCache::WriteDeviceRaw pointer is null");
+    }
     size_t offset = slotOffsetBytes(layer, pos);
-    size_t bytes_to_copy = expected * sizeof(float);
+    size_t bytes_to_copy = static_cast<size_t>(n_kv_heads_) * static_cast<size_t>(head_dim_) * sizeof(float);
     char* key_dst = static_cast<char*>(keys_.data()) + offset;
     char* value_dst = static_cast<char*>(values_.data()) + offset;
     cudaSetDevice(device_id_);
-    cudaMemcpyBytes(key_dst, k.data(), bytes_to_copy, CudaMemcpyKind::kDeviceToDevice);
-    cudaMemcpyBytes(value_dst, v.data(), bytes_to_copy, CudaMemcpyKind::kDeviceToDevice);
+    cudaMemcpyBytes(key_dst, k, bytes_to_copy, CudaMemcpyKind::kDeviceToDevice);
+    cudaMemcpyBytes(value_dst, v, bytes_to_copy, CudaMemcpyKind::kDeviceToDevice);
 #endif
 }
 

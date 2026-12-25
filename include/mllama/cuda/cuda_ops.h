@@ -37,4 +37,13 @@ void cudaRope(Tensor& q, Tensor& k, int pos, float theta, RopeType rope_type = R
 
 void cudaRopeDeviceInput(CudaTensor& q, CudaTensor& k, int n_heads, int n_kv_heads, int head_dim, int pos, float theta,
                          RopeType rope_type = RopeType::kNormal, int device_id = 0);
+
+// 使用预先在显存中生成的 cos/sin 表对单 token 做 rope（q/k 形状 [heads, head_dim]）
+void cudaRopeDeviceInputWithTable(CudaTensor& q, CudaTensor& k, const void* cos_table, const void* sin_table, int pos,
+                                  int n_heads, int n_kv_heads, int head_dim, RopeType rope_type = RopeType::kNormal,
+                                  int device_id = 0);
+
+// 在显存中生成 rope cos/sin 表，形状 [max_seq_len, head_dim / 2]
+void cudaRopeGenerateTables(void* cos_table, void* sin_table, int max_seq_len, int head_dim, float theta,
+                            int device_id = 0);
 }  // namespace mllama

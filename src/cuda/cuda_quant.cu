@@ -16,6 +16,8 @@
 
 #include "mllama/cuda/cuda_runtime.h"
 #include "mllama/ops.h"
+
+#include "cuda_internal.h"
 namespace mllama {
 namespace detail {
 constexpr unsigned int kThreadsPerBlock = 256;
@@ -127,6 +129,27 @@ void validateLinearShape(const std::vector<int>& x_shape, const std::string& x_s
 
 void validateQ80LinearInputs(const Tensor& x, const std::vector<int>& weight_shape, size_t block_count) {
     validateLinearShape<kQ80BlockSize>(x.shape, shapeToString(x.shape), weight_shape, block_count);
+}
+
+// 供 forward 复用的 raw-pointer launch：x [rows, in_features], w [out_features, in_features] Q8_0, y [rows, out_features]
+void launchQ80Linear(const float* x, const void* weight, float* y, int rows, int in_features, int out_features) {
+    if (x == nullptr || weight == nullptr || y == nullptr) {
+        throw std::runtime_error("CudaQ80Linear: null pointer");
+    }
+    if (rows <= 0 || in_features <= 0 || out_features <= 0) {
+        throw std::runtime_error("CudaQ80Linear: invalid dimensions");
+    }
+    int blocks_per_row = ceilSize(in_features, kQ80BlockSize);
+    dim3 grid(rows, out_features);
+    dim3 block(kThreadsPerBlock);
+    q80LinearKernel<kThreadsPerBlock><<<grid, block>>>(
+        x,
+        static_cast<const BlockQ80*>(weight),
+        y,
+        rows,
+        in_features,
+        out_features,
+        blocks_per_row);
 }
 
 // callers

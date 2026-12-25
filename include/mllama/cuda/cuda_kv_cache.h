@@ -21,6 +21,8 @@ public:
     void write(int layer, int pos, const Tensor& k, const Tensor& v);
     // device -> device
     void writeDevice(int layer, int pos, const CudaTensor& k, const CudaTensor& v);
+    // device -> device，直接传 device 指针（k/v 形状 [n_kv_heads, head_dim] 连续）
+    void writeDeviceRaw(int layer, int pos, const void* k, const void* v);
 
     // device -> host
     Tensor readKey(int layer, int pos) const;

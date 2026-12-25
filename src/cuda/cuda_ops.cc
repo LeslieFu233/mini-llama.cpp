@@ -117,6 +117,32 @@ void cudaRopeDeviceInput(CudaTensor& q, CudaTensor& k, int n_heads, int n_kv_hea
     throw cudaNotBuiltError();
 }
 
+void cudaRopeDeviceInputWithTable(CudaTensor& q, CudaTensor& k, const void* cos_table, const void* sin_table, int pos,
+                                  int n_heads, int n_kv_heads, int head_dim, RopeType rope_type, int device_id) {
+    (void)q;
+    (void)k;
+    (void)cos_table;
+    (void)sin_table;
+    (void)pos;
+    (void)n_heads;
+    (void)n_kv_heads;
+    (void)head_dim;
+    (void)rope_type;
+    (void)device_id;
+    throw cudaNotBuiltError();
+}
+
+void cudaRopeGenerateTables(void* cos_table, void* sin_table, int max_seq_len, int head_dim, float theta,
+                            int device_id) {
+    (void)cos_table;
+    (void)sin_table;
+    (void)max_seq_len;
+    (void)head_dim;
+    (void)theta;
+    (void)device_id;
+    throw cudaNotBuiltError();
+}
+
 #endif
 
 }  // namespace mllama

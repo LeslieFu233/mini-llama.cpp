@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 
+#include "mllama/cuda/cuda_forward.h"
 #include "mllama/cuda/cuda_quant.h"
 namespace mllama {
 namespace detail {
@@ -39,9 +40,7 @@ Tensor forwardRmsNorm(const MllamaModel& model, const Tensor& x, const Tensor& w
 Tensor forwardLinear(const MllamaModel& model, const std::string& name, const Tensor& x,
                      const QuantizedTensor& weight) {
     if (!model.cuda_weights) {
-        // return linear(x, weight);
-         if(weight.type==QuantType::kQ80) return cudaQ80Linear(x, weight.q8_0_data, weight.shape);
-         else return linear(x, weight);
+        return linear(x, weight);
     }
     return cudaQ80Linear(x, weight.q8_0_data, weight.shape);
 }
@@ -203,12 +202,15 @@ Tensor computeLogits(const Tensor& x, const MllamaModel& model, const ModelConfi
 
 Tensor forwardToken(MllamaContext& ctx, const MllamaModel& model, int token) {
     detail::validateForwardInputs(ctx, model, token);
+    if (model.cuda_weights) {
+        return detail::forwardTokenCuda(ctx, model, token);
+    }
     const ModelConfig& c = model.config;
     int n_layers = c.n_layers;
 
-    // TODO(LeslieFu): 补充token->embedded向量
+
     Tensor x = detail::embedToken(model, token);
-    // TODO(LeslieFu): 补充逐层计算transformer的细节以及最终的rmsnorm归一化
+
     for (int layer = 0; layer < n_layers; ++layer) {
         x = detail::forwardLayer(ctx, model, x, layer, model.layers[layer], c);
     }

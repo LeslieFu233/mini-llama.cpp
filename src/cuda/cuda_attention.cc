@@ -4,6 +4,17 @@
 
 namespace mllama {
 
+size_t cudaAttentionDecodeWorkspaceSize(
+    int max_seq_len,
+    int n_heads,
+    int head_dim)
+{
+    (void)max_seq_len;
+    (void)n_heads;
+    (void)head_dim;
+    throw cudaNotBuiltError();
+}
+
 Tensor cudaAttentionDecode(
     const Tensor& q,
     const CudaKvCache& kv_cache,

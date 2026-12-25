@@ -43,6 +43,8 @@ if(MLLAMA_ENABLE_CUDA)
         mllama_core PRIVATE 
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_quant.cu
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_ops.cu
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_attention.cu
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cuda_forward.cu
     )
     target_compile_definitions(mllama_core PUBLIC MLLAMA_WITH_CUDA)
     target_link_libraries(mllama_core PUBLIC CUDA::cudart CUDA::cublas)
@@ -135,6 +137,12 @@ add_executable(cuda_quant_test tests/cuda_quant_test.cc)
 target_link_libraries(cuda_quant_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
 target_compile_options(cuda_quant_test PRIVATE -Wall -Wextra)
 gtest_discover_tests(cuda_quant_test)
+
+# CUDA 前向链路测试：tests/cuda_forward_test.cc
+add_executable(cuda_forward_test tests/cuda_forward_test.cc)
+target_link_libraries(cuda_forward_test PRIVATE mllama_core GTest::gtest GTest::gtest_main)
+target_compile_options(cuda_forward_test PRIVATE -Wall -Wextra)
+gtest_discover_tests(cuda_forward_test)
 
 # 非单元测试：BPE 分词器编码/解码演示程序（不挂 gtest）
 add_executable(bpe_tokenizer_demo tests/bpe_tokenizer_demo.cc)

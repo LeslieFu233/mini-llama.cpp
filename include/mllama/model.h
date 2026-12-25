@@ -1,7 +1,10 @@
 #pragma once
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include "mllama/ops.h"
 #include "mllama/quantized_tensor.h"
+#include "mllama/cuda/cuda_profile.h"
 #include "mllama/cuda/cuda_runtime.h"
 
 
@@ -26,12 +29,16 @@ struct CudaModelWeights {
   size_t activation_calls = 0;
   size_t attention_calls = 0;
   size_t attention_cpu_fallbacks = 0;
+  size_t linear_cpu_fallbacks = 0;
   size_t kv_cache_write_bytes = 0;
   size_t kv_cache_read_bytes = 0;
   size_t host_to_device_copies = 0;
   size_t device_to_host_copies = 0;
   size_t host_to_device_bytes = 0;
   size_t device_to_host_bytes = 0;
+  bool profile_enabled = false;
+  CudaProfile profile;
+  std::unordered_map<std::string, size_t> weight_index;
   std::vector<CudaUploadedWeight> weights;
 };
 
@@ -103,10 +110,19 @@ size_t modelCudaLinearCalls(const MllamaModel& model);
 size_t modelCudaActivationCalls(const MllamaModel& model);
 size_t modelCudaAttentionCalls(const MllamaModel& model);
 size_t modelCudaAttentionCpuFallbacks(const MllamaModel& model);
+size_t modelCudaLinearCpuFallbacks(const MllamaModel& model);
 size_t modelCudaKvCacheWriteBytes(const MllamaModel& model);
 size_t modelCudaKvCacheReadBytes(const MllamaModel& model);
 size_t modelCudaHostToDeviceCopies(const MllamaModel& model);
 size_t modelCudaDeviceToHostCopies(const MllamaModel& model);
 size_t modelCudaHostToDeviceBytes(const MllamaModel& model);
 size_t modelCudaDeviceToHostBytes(const MllamaModel& model);
+// 按名字查找已上传的 CUDA 权重（不存在返回 nullptr）
+const CudaUploadedWeight* findModelCudaWeight(const MllamaModel& model, const std::string& name);
+// 分阶段耗时统计开关/读取/重置
+void setModelCudaProfileEnabled(MllamaModel& model, bool enabled);
+bool modelCudaProfileEnabled(const MllamaModel& model);
+void resetModelCudaProfile(MllamaModel& model);
+const CudaProfile* modelCudaProfile(const MllamaModel& model);
+std::string formatModelCudaProfile(const MllamaModel& model);
 }  // namespace mllama

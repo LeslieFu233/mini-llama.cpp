@@ -5,7 +5,7 @@
 #ifdef MLLAMA_WITH_CUDA
 
 #include <cuda_runtime_api.h>
-
+#include <math_constants.h>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "mllama/cuda/cuda_runtime.h"
+#include "cuda_internal.h"
 namespace mllama {
 namespace detail {
 
@@ -65,8 +66,9 @@ void validateAttentionDeviceInputs(
             "CudaAttentionDecodeDeviceInput: q tensor is on a different CUDA "
             "device");
     }
-    if (q.size() != static_cast<size_t>(n_heads) * static_cast<size_t>(head_dim)) {
-        throw std::runtime_error("CudaAttentionDecodeDeviceInput: q shape mismatch");
+    if (q.shape() != std::vector<int>{n_heads, head_dim}) {
+        throw std::runtime_error(
+            "CudaAttentionDecodeDeviceInput: q shape mismatch");
     }
     if (kv_cache.empty()) {
         throw std::runtime_error("CudaAttentionDecodeDeviceInput: CUDA KV cache is empty");
@@ -339,6 +341,8 @@ __global__ void decodeAttentionMergeKernel(
         alpha[i] = weight;
         local_sum = fmaf(weight, l_partial[base + i], local_sum);
     }
+    // 保证 alpha 全部写完后再进入后续读取
+    __syncthreads();
     const float L = blockReduceSum(local_sum);
     for (int d = tid; d < head_dim; d += blockDim.x) {
         float acc = 0.0f;
@@ -365,7 +369,100 @@ constexpr int kAttentionBlockSize = 128;
 static_assert(kAttentionBlockSize % 32 == 0);
 static_assert(kAttentionBlockSize <= 1024);
 
+// 供 forward 复用的 raw-pointer 入口：q [n_heads, head_dim]，out [n_heads, head_dim]
+void launchDecodeAttention(const float* q, const CudaKvCache& kv_cache, float* out, CudaDeviceBuffer& workspace,
+                           int layer, int pos, int n_heads, int n_kv_heads, int head_dim, int device_id)
+{
+    if (q == nullptr || out == nullptr) {
+        throw std::runtime_error("CudaAttention: null pointer");
+    }
+    if (kv_cache.deviceId() != device_id) {
+        throw std::runtime_error("CudaAttention: kv cache is on a different CUDA device");
+    }
+    if (kv_cache.empty()) {
+        throw std::runtime_error("CudaAttention: CUDA KV cache is empty");
+    }
+    if (layer < 0 || layer >= kv_cache.nLayers()) {
+        throw std::out_of_range("CudaAttention: layer out of range");
+    }
+    if (pos < 0 || pos >= kv_cache.maxSeqLen()) {
+        throw std::out_of_range("CudaAttention: position out of range");
+    }
+    if (n_heads <= 0 || n_kv_heads <= 0 || head_dim <= 0) {
+        throw std::runtime_error("CudaAttention: head counts and head_dim must be positive");
+    }
+    if (n_heads % n_kv_heads != 0) {
+        throw std::runtime_error("CudaAttention: n_heads must be divisible by n_kv_heads");
+    }
+    if (kv_cache.nKvHeads() != n_kv_heads || kv_cache.headDim() != head_dim) {
+        throw std::runtime_error("CudaAttention: KV cache shape does not match attention shape");
+    }
+
+    const int seq_len = pos + 1;
+    const int n_splits = CEIL(seq_len, kAttentionChunkSize);
+    // split grid 的 y 维上限 65535
+    if (n_splits > 65535) {
+        throw std::runtime_error("CudaAttention: n_splits exceeds CUDA gridDim.y limit");
+    }
+    const size_t merge_smem = static_cast<size_t>(n_splits) * sizeof(float);
+    // merge kernel 使用动态 shared memory，受默认 48KB 上限约束
+    if (merge_smem > 48 * 1024) {
+        throw std::runtime_error("CudaAttention: n_splits exceeds merge kernel shared memory limit");
+    }
+
+    // workspace 布局：
+    //   m_partial : [n_heads, n_splits]
+    //   l_partial : [n_heads, n_splits]
+    //   u_partial : [n_heads, n_splits, head_dim]
+    const size_t partial_count = static_cast<size_t>(n_heads) * static_cast<size_t>(n_splits);
+    const size_t need_bytes = getDecodeAttentionWorkspaceSize(seq_len, n_heads, head_dim, kAttentionChunkSize);
+
+    if (!workspace.empty() && workspace.deviceId() != device_id) {
+        throw std::runtime_error("CudaAttention: workspace is on a different CUDA device");
+    }
+    if (workspace.bytes() < need_bytes) {
+        workspace.reset(need_bytes, device_id);
+    }
+
+    float* ws = static_cast<float*>(workspace.data());
+    float* m_partial = ws;
+    float* l_partial = m_partial + partial_count;
+    float* u_partial = l_partial + partial_count;
+
+    // KV cache 布局：[n_layers, max_seq_len, n_kv_heads, head_dim]
+    const size_t layer_elems = static_cast<size_t>(kv_cache.maxSeqLen()) *
+                               static_cast<size_t>(kv_cache.nKvHeads()) *
+                               static_cast<size_t>(kv_cache.headDim());
+    const size_t layer_offset = static_cast<size_t>(layer) * layer_elems;
+    const float* k_cache = static_cast<const float*>(kv_cache.keysData()) + layer_offset;
+    const float* v_cache = static_cast<const float*>(kv_cache.valuesData()) + layer_offset;
+
+    cudaSetDevice(device_id);
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+
+    dim3 split_grid(static_cast<unsigned>(n_heads), static_cast<unsigned>(n_splits));
+    dim3 merge_grid(static_cast<unsigned>(n_heads));
+    dim3 block(kAttentionBlockSize);
+
+    decodeAttentionSplitKernel<kAttentionChunkSize><<<split_grid, block>>>(
+        q, k_cache, v_cache, m_partial, l_partial, u_partial, pos, n_heads, n_kv_heads, head_dim, scale);
+    cuda::checkLastKernel("decodeAttentionSplitKernel");
+
+    decodeAttentionMergeKernel<<<merge_grid, block, merge_smem>>>(
+        m_partial, l_partial, u_partial, out, n_splits, head_dim);
+    cuda::checkLastKernel("decodeAttentionMergeKernel");
+}
+
 }  // namespace detail
+
+size_t cudaAttentionDecodeWorkspaceSize(int max_seq_len, int n_heads, int head_dim)
+{
+    if (max_seq_len <= 0 || n_heads <= 0 || head_dim <= 0) {
+        throw std::runtime_error("CudaAttention: workspace size arguments must be positive");
+    }
+    return detail::getDecodeAttentionWorkspaceSize(
+        max_seq_len, n_heads, head_dim, detail::kAttentionChunkSize);
+}
 
 CudaTensor cudaAttentionDecodeDeviceInput(
     const CudaTensor& q,
@@ -378,30 +475,33 @@ CudaTensor cudaAttentionDecodeDeviceInput(
     int head_dim,
     int device_id)
 {
-    if (q.deviceId() != device_id) {
-        throw std::runtime_error("CudaAttention: input q is on a different CUDA device");
-    }
-    if (kv_cache.deviceId() != device_id) {
-        throw std::runtime_error("CudaAttention: kv cache is on a different CUDA device");
-    }
-    if (q.empty()) {
-        throw std::runtime_error("CudaAttention: input q pointer is null");
-    }
-    if (pos < 0 ||
-        pos >= kv_cache.maxSeqLen() || 
-        n_heads <= 0 ||
-        n_kv_heads <= 0 ||
-        head_dim <= 0 ||
-        n_heads % n_kv_heads != 0)
-    {
-        throw std::runtime_error("CudaAttention: invalidValue");
-    }
+    detail::validateAttentionDeviceInputs(
+        q, kv_cache, layer, pos, n_heads, n_kv_heads, head_dim, device_id);
 
-    const int seqLen = pos + 1;
-    const int nSplits = CEIL(seqLen, detail::kAttentionChunkSize);
-    const float scale = 1.0f / sqrtf(static_cast<float>(head_dim));
+    CudaTensor out({n_heads, head_dim}, device_id);
+    detail::launchDecodeAttention(static_cast<const float*>(q.data()), kv_cache,
+                                  static_cast<float*>(out.data()), workspace, layer, pos, n_heads, n_kv_heads,
+                                  head_dim, device_id);
+    return out;
+}
 
-    const void* k_cache_base = kv_cache.keysData() + layer * kv_cache.maxSeqLen()*
+Tensor cudaAttentionDecode(
+    const Tensor& q,
+    const CudaKvCache& kv_cache,
+    int layer,
+    int pos,
+    int n_heads,
+    int n_kv_heads,
+    int head_dim,
+    int device_id)
+{
+    detail::validateAttentionInputs(q, kv_cache, layer, pos, n_heads, n_kv_heads, head_dim);
+    CudaTensor q_dev({n_heads, head_dim}, device_id);
+    q_dev.uploadFrom(q);
+    CudaDeviceBuffer workspace;
+    CudaTensor out = cudaAttentionDecodeDeviceInput(q_dev, kv_cache, workspace, layer, pos, n_heads, n_kv_heads,
+                                                    head_dim, device_id);
+    return out.download();
 }
 
 }  // namespace mllama
